@@ -1,7 +1,7 @@
 /**
- * Real Yosemite Valley slice, meters.
- * Public-domain USGS imagery + terrarium elevation, personal prototype.
- * +X south, -X north, +Z west (Tunnel View), -Z east (Half Dome).
+ * Real Idyllwild / San Jacinto slice, meters.
+ * Public-domain USGS imagery + terrarium elevation + OSM footprints.
+ * +X south, -X north, +Z west, -Z east.
  */
 
 export type Waypoint = {
@@ -24,6 +24,15 @@ export type FallSpan = {
   width: number;
 };
 export type LabelPoint = { name: string; x: number; y: number; z: number };
+/** OSM footprint: center x/z, width, depth, yaw (rad), wall height (m). */
+export type BuildingFootprint = {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  angle: number;
+  h: number;
+};
 
 type Meta = {
   south: number;
@@ -58,7 +67,7 @@ type Meta = {
 export type PathPoint = { x: number; z: number };
 export type BridgeSpan = { id: string; name: string; x: number; z: number; px: number; pz: number };
 
-export const WORLD = { xMin: -4700, xMax: 4700, zMin: -10600, zMax: 10800 };
+export const WORLD = { xMin: -4000, xMax: 4000, zMin: -4443, zMax: 4443 };
 
 export let WAYPOINTS: Waypoint[] = [];
 export let RIVER: RiverPoint[] = [];
@@ -68,15 +77,20 @@ export let ROADS: PathPoint[][] = [];
 export let TRAILS: PathPoint[][] = [];
 export let TRAILS_WIDE: PathPoint[][] = [];
 export let BRIDGES: BridgeSpan[] = [];
+export let BUILDINGS: BuildingFootprint[] = [];
 
 let heights: Float32Array | null = null;
 let meta: Meta | null = null;
+/** Sparse grid of building indices for fast tree avoidance. */
+let buildingCells: Map<string, number[]> | null = null;
+const BUILDING_CELL = 48;
 
 export async function loadTerrain(): Promise<void> {
-  const [metaRes, elevRes, routeRes] = await Promise.all([
+  const [metaRes, elevRes, routeRes, buildingRes] = await Promise.all([
     fetch("/terrain/meta.json"),
     fetch("/terrain/elev.bin"),
     fetch("/terrain/routes.json"),
+    fetch("/terrain/buildings.json"),
   ]);
   if (!metaRes.ok || !elevRes.ok) throw new Error("terrain");
   meta = (await metaRes.json()) as Meta;
@@ -106,6 +120,8 @@ export async function loadTerrain(): Promise<void> {
   TRAILS = [];
   TRAILS_WIDE = [];
   BRIDGES = [];
+  BUILDINGS = [];
+  buildingCells = null;
   if (routeRes.ok) {
     const routes = (await routeRes.json()) as {
       roads?: PathPoint[][];
@@ -117,6 +133,21 @@ export async function loadTerrain(): Promise<void> {
     TRAILS = routes.trails ?? [];
     TRAILS_WIDE = routes.trailsWide ?? [];
     BRIDGES = routes.bridges ?? [];
+  }
+  if (buildingRes.ok) {
+    const payload = (await buildingRes.json()) as {
+      buildings?: [number, number, number, number, number, number][];
+    };
+    const rows = payload.buildings ?? [];
+    BUILDINGS = rows.map(([x, z, w, d, angle, h]) => ({ x, z, w, d, angle, h }));
+    buildingCells = new Map();
+    for (let i = 0; i < BUILDINGS.length; i++) {
+      const b = BUILDINGS[i]!;
+      const key = `${Math.floor(b.x / BUILDING_CELL)}:${Math.floor(b.z / BUILDING_CELL)}`;
+      const bucket = buildingCells.get(key);
+      if (bucket) bucket.push(i);
+      else buildingCells.set(key, [i]);
+    }
   }
 }
 
@@ -200,6 +231,30 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+/** True when (x,z) sits on (or barely beside) an OSM footprint. */
+function onBuilding(x: number, z: number, pad: number): boolean {
+  if (!buildingCells || BUILDINGS.length === 0) return false;
+  const cx = Math.floor(x / BUILDING_CELL);
+  const cz = Math.floor(z / BUILDING_CELL);
+  for (let iz = -1; iz <= 1; iz++) {
+    for (let ix = -1; ix <= 1; ix++) {
+      const bucket = buildingCells.get(`${cx + ix}:${cz + iz}`);
+      if (!bucket) continue;
+      for (const bi of bucket) {
+        const b = BUILDINGS[bi]!;
+        const dx = x - b.x;
+        const dz = z - b.z;
+        const c = Math.cos(-b.angle);
+        const s = Math.sin(-b.angle);
+        const lx = dx * c - dz * s;
+        const lz = dx * s + dz * c;
+        if (Math.abs(lx) < b.w * 0.5 + pad && Math.abs(lz) < b.d * 0.5 + pad) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function scatterTrees(count: number): Scatter[] {
   const rand = mulberry32(0x70e51e);
   const out: Scatter[] = [];
@@ -210,20 +265,18 @@ export function scatterTrees(count: number): Scatter[] {
     const x = WORLD.xMin + 280 + rand() * (WORLD.xMax - WORLD.xMin - 560);
     const z = WORLD.zMin + 280 + rand() * (WORLD.zMax - WORLD.zMin - 560);
     const h = terrainHeight(x, z);
-    if (h < 1160 || h > 1680) continue;
-    if (slopeAt(x, z) > 0.22) continue;
-    if (distToRiver(x, z) < 42) continue;
-    if (nearLine(x, z, ROADS, 22) || nearLine(x, z, TRAILS, 12) || nearLine(x, z, TRAILS_WIDE, 16)) continue;
-    if (pads.some((p) => Math.hypot(p.x - x, p.z - z) < 70)) continue;
-    if (Math.hypot(x + 946, z + 2106) < 100) continue;
-    if (Math.hypot(x + 520, z + 2560) < 140) continue;
-    if (Math.hypot(x + 325, z + 2816) < 120) continue;
-    if (Math.hypot((x + 1520) / 82, (z + 4470) / 155) < 1) continue;
+    // San Jacinto mixed-conifer belt; leave Lily Rock / Suicide Rock faces bare.
+    if (h < 1350 || h > 2350) continue;
+    if (slopeAt(x, z) > 0.35) continue;
+    if (distToRiver(x, z) < 10) continue;
+    if (nearLine(x, z, ROADS, 16) || nearLine(x, z, TRAILS, 10) || nearLine(x, z, TRAILS_WIDE, 14)) continue;
+    if (onBuilding(x, z, 2.5)) continue;
+    if (pads.some((p) => Math.hypot(p.x - x, p.z - z) < 55)) continue;
     out.push({
       x,
       y: h,
       z,
-      s: 14 + rand() * 18,
+      s: 12 + rand() * 16,
       rot: rand() * Math.PI,
       hue: rand(),
     });

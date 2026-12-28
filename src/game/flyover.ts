@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { ValleyAudio } from "@/game/audio";
 import {
+  BUILDINGS,
   FALLS,
   LABELS,
   RIVER,
@@ -242,38 +243,6 @@ void main() {
 }
 `;
 
-const FALL_VERT = /* glsl */ `
-varying vec2 vUv;
-varying float vDist;
-void main() {
-  vUv = uv;
-  vec4 world = modelMatrix * vec4(position, 1.0);
-  vDist = length(cameraPosition - world.xyz);
-  gl_Position = projectionMatrix * viewMatrix * world;
-}
-`;
-
-const FALL_FRAG = /* glsl */ `
-varying vec2 vUv;
-varying float vDist;
-uniform vec3 uFogColor;
-uniform float uFogDensity;
-void main() {
-  float x = vUv.x;
-  float y = vUv.y;
-  float edge = smoothstep(0.0, 0.22, x) * smoothstep(1.0, 0.78, x);
-  float core = smoothstep(0.0, 0.7, 1.0 - abs(x - 0.5) * 2.0);
-  float streak = 0.72 + 0.28 * sin(x * 90.0 + y * 4.0);
-  float veil = smoothstep(0.45, 0.05, abs(fract(y * 7.0) - 0.5));
-  float alpha = edge * (0.5 + 0.45 * core) * streak;
-  vec3 col = mix(vec3(0.86, 0.93, 0.97), vec3(1.0), core);
-  col = mix(col, vec3(0.95, 0.98, 1.0), veil * core * 0.35);
-  float fog = 1.0 - exp(-uFogDensity * uFogDensity * vDist * vDist);
-  col = mix(col, uFogColor, clamp(fog, 0.0, 0.85));
-  gl_FragColor = vec4(col, alpha);
-}
-`;
-
 type Hooks = {
   onHud: (h: HudSnapshot) => void;
   onEngage: () => void;
@@ -416,9 +385,10 @@ function buildRiver(): THREE.BufferGeometry {
   if (cur.length > 1) groups.push(cur);
   const pos: number[] = [];
   const idx: number[] = [];
-  const half = 20;
+  // Strawberry Creek is a narrow mountain creek (~4–8 m), not a valley river.
+  const half = 3;
   for (const group of groups) {
-    const pts = densify(group, 45);
+    const pts = densify(group, 28);
     const base = pos.length / 3;
     for (let i = 0; i < pts.length; i++) {
       const prev = pts[Math.max(0, i - 1)]!;
@@ -442,11 +412,6 @@ function buildRiver(): THREE.BufferGeometry {
   geo.setIndex(idx);
   geo.computeBoundingSphere();
   return geo;
-}
-
-function buildPath(pts: { x: number; z: number }[], half: number, lift: number): THREE.BufferGeometry {
-  const built = gradePath(pts, half, lift, { step: 28, smooth: 1, cross: 0.5, grade: 0.9, skirt: false, deck: false, clear: false, center: false });
-  return built.surface;
 }
 
 function bridgeFrame(b: (typeof BRIDGES)[number]): {
@@ -783,132 +748,6 @@ function layBridges(scene: THREE.Scene): void {
   }
 }
 
-function buildFall(span: (typeof FALLS)[number]): THREE.BufferGeometry {
-  const pour = span.name.startsWith("Vernal") || span.name.startsWith("Nevada");
-  if (pour) {
-    const top = span.top;
-    const foot = span.foot;
-    const half = Math.max(12, span.width * 0.5);
-    let dx = foot[0] - top[0];
-    let dz = foot[2] - top[2];
-    const len = Math.hypot(dx, dz) || 1;
-    dx /= len;
-    dz /= len;
-    const sx = -dz * half;
-    const sz = dx * half;
-    const pos = [
-      top[0] + sx, top[1], top[2] + sz,
-      top[0] - sx, top[1], top[2] - sz,
-      foot[0] + sx, foot[1], foot[2] + sz,
-      foot[0] - sx, foot[1], foot[2] - sz,
-    ];
-    const uv = [0, 1, 1, 1, 0, 0, 1, 0];
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-    geo.setIndex([0, 2, 1, 1, 2, 3]);
-    geo.computeBoundingSphere();
-    return geo;
-  }
-  const top = span.top;
-  const foot = span.foot;
-  const steps = 32;
-  const samples: { x: number; y: number; z: number }[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const x = top[0] + (foot[0] - top[0]) * t;
-    const z = top[2] + (foot[2] - top[2]) * t;
-    samples.push({ x, y: terrainHeight(x, z), z });
-  }
-  const pos: number[] = [];
-  const uv: number[] = [];
-  const idx: number[] = [];
-  const yosemite = span.name.startsWith("Yosemite");
-  const bridal = span.name.startsWith("Bridalveil");
-  const half = yosemite ? 22 : bridal ? 16 : Math.max(18, span.width * 0.62);
-  const push = (x: number, y: number, z: number, u: number, v: number) => {
-    pos.push(x, y, z);
-    uv.push(u, v);
-    return pos.length / 3 - 1;
-  };
-  const row: number[][] = [];
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i]!;
-    const prev = samples[Math.max(0, i - 1)]!;
-    const next = samples[Math.min(samples.length - 1, i + 1)]!;
-    let dx = next.x - prev.x;
-    let dz = next.z - prev.z;
-    const len = Math.hypot(dx, dz) || 1;
-    dx /= len;
-    dz /= len;
-    const v = 1 - i / (samples.length - 1);
-    row.push([
-      push(p.x - dz * half, p.y + 6, p.z + dx * half, 0, v),
-      push(p.x + dz * half, p.y + 6, p.z - dx * half, 1, v),
-    ]);
-  }
-  for (let i = 0; i < row.length - 1; i++) {
-    const a = row[i]![0]!;
-    const b = row[i]![1]!;
-    const c = row[i + 1]![0]!;
-    const d = row[i + 1]![1]!;
-    idx.push(a, c, b, b, c, d);
-  }
-  for (let i = 0; i < samples.length - 1; i++) {
-    if (yosemite || bridal) break;
-    const lip = samples[i]!;
-    const nxt = samples[i + 1]!;
-    const run = Math.hypot(nxt.x - lip.x, nxt.z - lip.z) || 1;
-    if (lip.y - nxt.y < 35 || (lip.y - nxt.y) / run < 0.7) continue;
-    let j = i + 1;
-    while (j < samples.length - 1 && samples[j]!.y - samples[j + 1]!.y > 16) j++;
-    const base = samples[j]!;
-    let dx = base.x - lip.x;
-    let dz = base.z - lip.z;
-    const len = Math.hypot(dx, dz) || 1;
-    dx /= len;
-    dz /= len;
-    const x = lip.x + dx * (span.name.startsWith("Yosemite") ? 95 : 36);
-    const z = lip.z + dz * (span.name.startsWith("Yosemite") ? 95 : 36);
-    const y1 = lip.y + 8;
-    const drop = span.name.startsWith("Yosemite") ? 520 : 40;
-    const y0 = Math.min(base.y + 6, y1 - drop);
-    const side = half * 0.92;
-    const sx = -dz * side;
-    const sz = dx * side;
-    const i0 = push(x + sx, y1, z + sz, 0.12, 1);
-    const i1 = push(x - sx, y1, z - sz, 0.88, 1);
-    const i2 = push(x + sx, y0, z + sz, 0.12, 0);
-    const i3 = push(x - sx, y0, z - sz, 0.88, 0);
-    idx.push(i0, i2, i1, i1, i2, i3);
-    i = j;
-  }
-  if (yosemite) {
-    const sheet = (cx: number, cz: number, y1: number, y0: number, halfW: number) => {
-      const a = push(cx, y1, cz - halfW, 0.08, 1);
-      const b = push(cx, y1, cz + halfW, 0.92, 1);
-      const c = push(cx, y0, cz - halfW, 0.08, 0);
-      const d = push(cx, y0, cz + halfW, 0.92, 0);
-      idx.push(a, c, b, b, c, d);
-    };
-    sheet(-2260, -240, 2010, 1490, 70);
-    sheet(-1640, -320, 1460, 1228, 32);
-  }
-  if (bridal) {
-    const a = push(2000, 1505, 4188 - 62, 0.08, 1);
-    const b = push(2000, 1505, 4188 + 62, 0.92, 1);
-    const c = push(2000, 1230, 4188 - 62, 0.08, 0);
-    const d = push(2000, 1230, 4188 + 62, 0.92, 0);
-    idx.push(a, c, b, b, c, d);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeBoundingSphere();
-  return geo;
-}
-
 function pineGeometry(): THREE.BufferGeometry {
   const parts = [0, Math.PI / 3, (Math.PI * 2) / 3].map((rot) => {
     const g = new THREE.PlaneGeometry(0.62, 1);
@@ -952,357 +791,91 @@ function pineGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function addCamps(scene: THREE.Scene): void {
+/** Real OSM cabin / village footprints seated on mountain terrain. */
+function addBuildings(scene: THREE.Scene): void {
+  const n = BUILDINGS.length;
+  if (n === 0) return;
+
+  const wallGeo = new THREE.BoxGeometry(1, 1, 1);
+  wallGeo.translate(0, 0.5, 0);
+  const plinthGeo = new THREE.BoxGeometry(1, 1, 1);
+  plinthGeo.translate(0, 0.5, 0);
+  // Half-slab for pitched roofs (offset so two halves meet at the ridge).
+  const roofHalfGeo = new THREE.BoxGeometry(0.52, 1, 1);
+  roofHalfGeo.translate(0.22, 0.5, 0);
+
+  const wallMat = new THREE.MeshLambertMaterial({ color: 0xb58a5c });
+  const plinthMat = new THREE.MeshLambertMaterial({ color: 0x6e6558 });
+  const roofMat = new THREE.MeshLambertMaterial({ color: 0x2c241c });
+
+  const walls = new THREE.InstancedMesh(wallGeo, wallMat, n);
+  const plinths = new THREE.InstancedMesh(plinthGeo, plinthMat, n);
+  const roofL = new THREE.InstancedMesh(roofHalfGeo, roofMat, n);
+  const roofR = new THREE.InstancedMesh(roofHalfGeo, roofMat, n);
   const dummy = new THREE.Object3D();
-  function plant(
-    spots: { x: number; z: number; rot: number }[],
-    geo: THREE.BufferGeometry,
-    color: number,
-  ): void {
-    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color }), spots.length);
-    spots.forEach((spot, i) => {
-      dummy.position.set(spot.x, terrainHeight(spot.x, spot.z) + 0.35, spot.z);
-      dummy.rotation.set(0, spot.rot, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    scene.add(mesh);
-  }
-  function pad(x: number, z: number, w: number, d: number, color: number): void {
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(w, 0.35, d),
-      new THREE.MeshLambertMaterial({ color }),
-    );
-    mesh.position.set(x, terrainHeight(x, z) + 0.15, z);
-    scene.add(mesh);
-  }
-  const wall = (w: number, h: number, d: number) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(0, h / 2, 0);
-    return g;
-  };
-  const roof = (w: number, h: number, d: number, rise: number) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(0, rise, 0);
-    return g;
-  };
-  const housekeeping: { x: number; z: number; rot: number }[] = [];
-  for (let ix = 0; ix < 4; ix++) {
-    for (let iz = 0; iz < 7; iz++) {
-      housekeeping.push({ x: -970 + ix * 16, z: -2160 + iz * 18, rot: 0.06 });
-    }
-  }
-  pad(-946, -2106, 78, 140, 0x8a7a58);
-  plant(housekeeping, wall(8.4, 2.6, 5.6), 0xd7c4a2);
-  plant(housekeeping, roof(9.1, 0.55, 6.2, 2.85), 0xf4f1ea);
+  const tint = new THREE.Color();
 
-  const village: { x: number; z: number; rot: number }[] = [];
-  for (let ix = 0; ix < 4; ix++) {
-    for (let iz = 0; iz < 3; iz++) {
-      village.push({ x: -620 + ix * 20, z: -2688 + iz * 22, rot: 0.1 });
-    }
-  }
-  pad(-520, -2560, 160, 150, 0x7d6a4c);
-  plant(village, wall(11, 3.4, 7), 0x7a4e32);
-  plant(village, roof(12, 1.1, 8, 3.9), 0x4e2e24);
-  const lodge = new THREE.Mesh(wall(28, 6, 15), new THREE.MeshLambertMaterial({ color: 0x6b4030 }));
-  lodge.position.set(-500, terrainHeight(-500, -2488) + 0.35, -2488);
-  const lodgeRoof = new THREE.Mesh(wall(30, 1.3, 17), new THREE.MeshLambertMaterial({ color: 0x3e261c }));
-  lodgeRoof.position.set(-500, terrainHeight(-500, -2488) + 6.6, -2488);
-  const hall = new THREE.Mesh(wall(20, 4.6, 18), new THREE.MeshLambertMaterial({ color: 0x8a5a3c }));
-  hall.position.set(-430, terrainHeight(-430, -2410) + 0.35, -2410);
-  const hallRoof = new THREE.Mesh(wall(22, 1.2, 20), new THREE.MeshLambertMaterial({ color: 0x5a3428 }));
-  hallRoof.position.set(-430, terrainHeight(-430, -2410) + 5.2, -2410);
-  scene.add(lodge, lodgeRoof, hall, hallRoof);
-
-  const tents: { x: number; z: number; rot: number }[] = [];
-  for (let ix = 0; ix < 6; ix++) {
-    for (let iz = 0; iz < 8; iz++) {
-      tents.push({ x: -360 + ix * 14, z: -2865 + iz * 14, rot: 0.02 });
-    }
-  }
-  pad(-325, -2816, 100, 130, 0x9a8660);
-  plant(tents, wall(6.4, 2.4, 4.6), 0xe6d7b8);
-  plant(tents, roof(7.2, 0.85, 5.4, 2.8), 0xfbf8f2);
-}
-
-function addMirrorLake(scene: THREE.Scene): void {
-  const x = -1520;
-  const z = -4470;
-  const geo = new THREE.CircleGeometry(1, 36);
-  geo.rotateX(-Math.PI / 2);
-  geo.scale(78, 1, 150);
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshLambertMaterial({ color: 0x2c6e99, transparent: true, opacity: 0.9 }),
-  );
-  mesh.position.set(x, terrainHeight(x, z) + 0.7, z);
-  scene.add(mesh);
-}
-
-/** Glacier Point overlook, structures, rim road, and valley approach trails. */
-function addGlacierPoint(scene: THREE.Scene): void {
-  const wall = (w: number, h: number, d: number) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(0, h / 2, 0);
-    return g;
-  };
-  const seatY = (x: number, z: number) => terrainHeight(x, z);
-  const cornerMin = (x: number, z: number, w: number, d: number, yaw: number) => {
-    const c = Math.cos(yaw);
-    const s = Math.sin(yaw);
-    let min = seatY(x, z);
+  for (let i = 0; i < n; i++) {
+    const b = BUILDINGS[i]!;
+    const c = Math.cos(b.angle);
+    const s = Math.sin(b.angle);
+    const floor = terrainHeight(b.x, b.z) + 0.4;
+    let cornerMin = floor;
     for (const [lx, lz] of [
-      [-w * 0.5, -d * 0.5],
-      [w * 0.5, -d * 0.5],
-      [-w * 0.5, d * 0.5],
-      [w * 0.5, d * 0.5],
+      [-b.w * 0.5, -b.d * 0.5],
+      [b.w * 0.5, -b.d * 0.5],
+      [-b.w * 0.5, b.d * 0.5],
+      [b.w * 0.5, b.d * 0.5],
     ] as const) {
-      const wx = x + lx * c - lz * s;
-      const wz = z + lx * s + lz * c;
-      min = Math.min(min, seatY(wx, wz));
+      const wx = b.x + lx * c - lz * s;
+      const wz = b.z + lx * s + lz * c;
+      cornerMin = Math.min(cornerMin, terrainHeight(wx, wz));
     }
-    return min;
-  };
-  const placeBuilding = (
-    x: number,
-    z: number,
-    yaw: number,
-    bodyW: number,
-    bodyH: number,
-    bodyD: number,
-    bodyColor: number,
-    roofW: number,
-    roofH: number,
-    roofD: number,
-    roofColor: number,
-    stoneColor: number,
-  ) => {
-    const floor = seatY(x, z) + 0.55;
-    const base = cornerMin(x, z, bodyW + 2.4, bodyD + 2.4, yaw);
-    // Cap plinth so cliff-edge sites get a short foundation instead of a tower.
-    const plinthH = clamp(floor - base + 0.4, 1.2, 4.5);
-    const plinth = new THREE.Mesh(
-      wall(bodyW + 2.2, plinthH, bodyD + 2.2),
-      new THREE.MeshLambertMaterial({ color: stoneColor }),
-    );
-    plinth.position.set(x, floor - plinthH + 0.05, z);
-    plinth.rotation.y = yaw;
-    const body = new THREE.Mesh(wall(bodyW, bodyH, bodyD), new THREE.MeshLambertMaterial({ color: bodyColor }));
-    body.position.set(x, floor, z);
-    body.rotation.y = yaw;
-    // Two tilted slabs read as a pitched roof from the air (same low-poly language as camps).
-    const roofMat = new THREE.MeshLambertMaterial({ color: roofColor });
-    const half = new THREE.BoxGeometry(roofW * 0.52, roofH, roofD);
-    half.translate(roofW * 0.22, roofH * 0.5, 0);
-    const left = new THREE.Mesh(half, roofMat);
-    const right = new THREE.Mesh(half.clone(), roofMat);
-    left.position.set(x, floor + bodyH - 0.15, z);
-    right.position.set(x, floor + bodyH - 0.15, z);
-    left.rotation.set(0, yaw, 0.42);
-    right.rotation.set(0, yaw, -0.42);
-    scene.add(plinth, body, left, right);
-  };
+    // Foundation extends down the slope so mountain lots never float.
+    const plinthH = clamp(floor - cornerMin + 0.55, 0.9, 8);
 
-  // Geology Hut (Trailside Museum) on solid ground just behind the rim.
-  placeBuilding(528, -2328, 0.18, 12, 5.4, 10, 0xb0a898, 13.4, 1.35, 11.2, 0x4a443c, 0x857e72);
-  // Gift shop / snack stand set back toward the plaza.
-  placeBuilding(555, -2365, -0.28, 18, 6.6, 12, 0x8a5a38, 19.5, 1.55, 13.2, 0x2a1c14, 0x8f877c);
-  // Small stone restroom / utility shed by parking.
-  placeBuilding(598, -2400, 0.12, 8.5, 3.8, 6.5, 0x968e82, 9.6, 1.1, 7.4, 0x403a34, 0x756e64);
+    dummy.position.set(b.x, floor, b.z);
+    dummy.rotation.set(0, b.angle, 0);
+    dummy.scale.set(b.w, b.h, b.d);
+    dummy.updateMatrix();
+    walls.setMatrixAt(i, dummy.matrix);
+    // Warm timber variation across the village.
+    walls.setColorAt(i, tint.setRGB(0.62 + (i % 7) * 0.03, 0.42 + (i % 5) * 0.025, 0.28 + (i % 3) * 0.02));
 
-  // Terrain-hugging plaza / parking fills (flat boxes clip into the rim slope as giant wedges).
-  const pave = (cx: number, cz: number, halfW: number, halfD: number, yaw: number, color: number, lift: number) => {
-    const c = Math.cos(yaw);
-    const s = Math.sin(yaw);
-    const nx = 7;
-    const nz = 5;
-    const pos: number[] = [];
-    const idx: number[] = [];
-    for (let iz = 0; iz <= nz; iz++) {
-      for (let ix = 0; ix <= nx; ix++) {
-        const lx = -halfW + (2 * halfW * ix) / nx;
-        const lz = -halfD + (2 * halfD * iz) / nz;
-        const x = cx + lx * c - lz * s;
-        const z = cz + lx * s + lz * c;
-        pos.push(x, seatY(x, z) + lift, z);
-        if (ix < nx && iz < nz) {
-          const a = iz * (nx + 1) + ix;
-          const b = a + 1;
-          const d0 = a + (nx + 1);
-          const e = d0 + 1;
-          idx.push(a, d0, b, b, d0, e);
-        }
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    geo.setIndex(idx);
-    geo.computeBoundingSphere();
-    const mesh = new THREE.Mesh(
-      geo,
-      new THREE.MeshBasicMaterial({
-        color,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
-      }),
-    );
-    mesh.frustumCulled = false;
-    mesh.renderOrder = 2;
-    scene.add(mesh);
-  };
-  pave(555, -2358, 24, 16, -0.22, 0xa39888, 1.65);
-  pave(605, -2395, 34, 22, -0.28, 0x3f3c38, 1.7);
+    dummy.position.set(b.x, floor - plinthH, b.z);
+    dummy.rotation.set(0, b.angle, 0);
+    dummy.scale.set(b.w + 1.1, plinthH, b.d + 1.1);
+    dummy.updateMatrix();
+    plinths.setMatrixAt(i, dummy.matrix);
 
-  // Stone viewing terrace / amphitheater steps on solid plateau, facing the valley (-X).
-  const terraceMat = new THREE.MeshLambertMaterial({ color: 0x9a9184 });
-  const stepSpecs = [
-    { x: 522, z: -2335, w: 34, d: 9, yOff: 0.55 },
-    { x: 530, z: -2344, w: 38, d: 10, yOff: 1.05 },
-    { x: 538, z: -2352, w: 42, d: 11, yOff: 1.5 },
-  ];
-  for (const step of stepSpecs) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(step.w, 0.6, step.d), terraceMat);
-    mesh.position.set(step.x, seatY(step.x, step.z) + step.yOff, step.z);
-    mesh.rotation.y = -0.2;
-    scene.add(mesh);
+    const roofH = Math.max(0.55, Math.min(1.6, b.h * 0.22));
+    const roofY = floor + b.h - 0.12;
+    const roofW = b.w + 0.9;
+    const roofD = b.d + 0.7;
+    dummy.position.set(b.x, roofY, b.z);
+    dummy.rotation.set(0, b.angle, 0.4);
+    dummy.scale.set(roofW, roofH, roofD);
+    dummy.updateMatrix();
+    roofL.setMatrixAt(i, dummy.matrix);
+    dummy.rotation.set(0, b.angle, -0.4);
+    dummy.updateMatrix();
+    roofR.setMatrixAt(i, dummy.matrix);
   }
 
-  // Low stone parapet along the rim overlook.
-  const railMat = new THREE.MeshLambertMaterial({ color: 0x756e64 });
-  const rimWalls: { x: number; z: number; w: number; d: number; yaw: number }[] = [
-    { x: 500, z: -2308, w: 16, d: 1.2, yaw: 0.5 },
-    { x: 508, z: -2322, w: 15, d: 1.2, yaw: 0.12 },
-    { x: 512, z: -2338, w: 18, d: 1.2, yaw: -0.22 },
-    { x: 508, z: -2352, w: 15, d: 1.2, yaw: -0.5 },
-    { x: 500, z: -2364, w: 13, d: 1.2, yaw: -0.85 },
-    { x: 528, z: -2315, w: 13, d: 1.1, yaw: 0.65 },
-  ];
-  for (const rim of rimWalls) {
-    const y = seatY(rim.x, rim.z);
-    const mesh = new THREE.Mesh(wall(rim.w, 1.55, rim.d), railMat);
-    mesh.position.set(rim.x, y + 0.6, rim.z);
-    mesh.rotation.y = rim.yaw;
-    scene.add(mesh);
-  }
-
-  // Glacier Point Road: south/west rim plateau into the parking turnaround.
-  // Waypoints follow the high ridge so gradePath does not bridge canyon dips.
-  const glacierPointRoad: { x: number; z: number }[] = [
-    { x: 2620, z: 520 },
-    { x: 2580, z: 400 },
-    { x: 2540, z: 280 },
-    { x: 2520, z: 160 },
-    { x: 2480, z: 60 },
-    { x: 2400, z: -20 },
-    { x: 2300, z: -100 },
-    { x: 2200, z: -180 },
-    { x: 2100, z: -280 },
-    { x: 2000, z: -400 },
-    { x: 1900, z: -540 },
-    { x: 1800, z: -680 },
-    { x: 1700, z: -840 },
-    { x: 1600, z: -1000 },
-    { x: 1500, z: -1160 },
-    { x: 1400, z: -1320 },
-    { x: 1300, z: -1480 },
-    { x: 1200, z: -1640 },
-    { x: 1100, z: -1800 },
-    { x: 1000, z: -1940 },
-    { x: 920, z: -2060 },
-    { x: 840, z: -2160 },
-    { x: 760, z: -2240 },
-    { x: 680, z: -2300 },
-    { x: 620, z: -2345 },
-    { x: 590, z: -2375 },
-    { x: 575, z: -2395 },
-  ];
-  // Open horseshoe turnaround (closed ribbon loops can twist and fill a giant triangle).
-  const busLoop: { x: number; z: number }[] = [];
-  for (let i = 0; i <= 20; i++) {
-    const t = -Math.PI * 0.15 + (i / 20) * Math.PI * 1.3;
-    busLoop.push({ x: 612 + Math.cos(t) * 42, z: -2398 + Math.sin(t) * 30 });
-  }
-  layRibbon(scene, [glacierPointRoad, busLoop], 0x5c5852, 0x2e2c28, 8.5, 1.45, {
-    step: 12,
-    smooth: 2,
-    cross: 0.08,
-    grade: 0.9,
-    skirt: true,
-    deck: false,
-    clear: true,
-    center: true,
-  });
-
-  // Four Mile Trail: switchbacks from the valley floor (Swinging Bridge / Sentinel) up to Glacier Point.
-  const fourMileTrail: { x: number; z: number }[] = [
-    { x: 140, z: 220 },
-    { x: 200, z: 120 },
-    { x: 250, z: 20 },
-    { x: 300, z: -80 },
-    { x: 340, z: -200 },
-    { x: 300, z: -320 },
-    { x: 250, z: -420 },
-    { x: 300, z: -520 },
-    { x: 360, z: -600 },
-    { x: 420, z: -680 },
-    { x: 380, z: -780 },
-    { x: 340, z: -880 },
-    { x: 400, z: -980 },
-    { x: 460, z: -1080 },
-    { x: 420, z: -1180 },
-    { x: 480, z: -1280 },
-    { x: 540, z: -1360 },
-    { x: 500, z: -1460 },
-    { x: 460, z: -1560 },
-    { x: 520, z: -1660 },
-    { x: 580, z: -1740 },
-    { x: 540, z: -1840 },
-    { x: 500, z: -1940 },
-    { x: 480, z: -2040 },
-    { x: 500, z: -2140 },
-    { x: 520, z: -2240 },
-    { x: 505, z: -2320 },
-  ];
-  // Panorama Trail: Glacier Point east around Illilouette toward Nevada / Vernal / Happy Isles.
-  const panoramaTrail: { x: number; z: number }[] = [
-    { x: 510, z: -2340 },
-    { x: 560, z: -2480 },
-    { x: 620, z: -2620 },
-    { x: 700, z: -2780 },
-    { x: 780, z: -2920 },
-    { x: 880, z: -3080 },
-    { x: 980, z: -3220 },
-    { x: 1050, z: -3380 },
-    { x: 1000, z: -3550 },
-    { x: 920, z: -3720 },
-    { x: 840, z: -3900 },
-    { x: 760, z: -4080 },
-    { x: 680, z: -4250 },
-    { x: 620, z: -4450 },
-    { x: 580, z: -4650 },
-    { x: 620, z: -4850 },
-    { x: 720, z: -5050 },
-    { x: 850, z: -5250 },
-    { x: 980, z: -5450 },
-    { x: 1100, z: -5650 },
-    { x: 1180, z: -5800 },
-  ];
-  layRibbon(scene, [fourMileTrail, panoramaTrail], 0x9a7450, 0x5e4630, 3.8, 1.85, {
-    step: 16,
-    smooth: 1,
-    cross: 0.5,
-    grade: 0.85,
-    skirt: false,
-    deck: false,
-    clear: false,
-    center: false,
-  });
+  walls.instanceMatrix.needsUpdate = true;
+  if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
+  plinths.instanceMatrix.needsUpdate = true;
+  roofL.instanceMatrix.needsUpdate = true;
+  roofR.instanceMatrix.needsUpdate = true;
+  walls.computeBoundingSphere();
+  plinths.computeBoundingSphere();
+  roofL.computeBoundingSphere();
+  roofR.computeBoundingSphere();
+  walls.frustumCulled = false;
+  plinths.frustumCulled = false;
+  roofL.frustumCulled = false;
+  roofR.frustumCulled = false;
+  scene.add(plinths, walls, roofL, roofR);
 }
 
 function softTex(): THREE.CanvasTexture {
@@ -1533,25 +1106,11 @@ export async function createFlyover(
     fragmentShader: GROUND_FRAG,
     side: THREE.DoubleSide,
   });
-  const terrain = new THREE.Mesh(
-    buildGround(low ? 220 : phone ? 400 : 480, low ? 380 : phone ? 700 : 860),
-    groundMat,
-  );
+  // Nearly square 8.0 × 8.9 km Idyllwild tile — keep X/Z segment counts matched.
+  const groundSeg = low ? 260 : phone ? 440 : 560;
+  const terrain = new THREE.Mesh(buildGround(groundSeg, groundSeg), groundMat);
   terrain.frustumCulled = false;
   scene.add(terrain);
-
-  const fallMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uFogColor: { value: fogCol },
-      uFogDensity: { value: fogDensity },
-    },
-    vertexShader: FALL_VERT,
-    fragmentShader: FALL_FRAG,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  for (const span of FALLS) scene.add(new THREE.Mesh(buildFall(span), fallMat));
 
   const waterMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -1566,7 +1125,6 @@ export async function createFlyover(
     side: THREE.DoubleSide,
   });
   scene.add(new THREE.Mesh(buildRiver(), waterMat));
-  addMirrorLake(scene);
   layRibbon(scene, ROADS, 0x6a645c, 0x3c3834, 9, 1.35, {
     step: 14,
     smooth: 4,
@@ -1608,37 +1166,7 @@ export async function createFlyover(
     center: false,
   });
   layBridges(scene);
-  addCamps(scene);
-  addGlacierPoint(scene);
-
-  const mistTex = softTex();
-  const mistMat = new THREE.PointsMaterial({
-    color: 0xe7eef2,
-    size: low ? 22 : 16,
-    map: mistTex,
-    transparent: true,
-    depthWrite: false,
-    opacity: 0.45,
-  });
-  const mists: { geo: THREE.BufferGeometry; speeds: Float32Array; y0: number }[] = [];
-  function addMist(x: number, y: number, z: number): void {
-    const count = low ? 50 : 110;
-    const arr = new Float32Array(count * 3);
-    const speeds = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      arr[i * 3] = x + (Math.random() - 0.5) * 70;
-      arr[i * 3 + 1] = y + Math.random() * 40;
-      arr[i * 3 + 2] = z + (Math.random() - 0.5) * 50;
-      speeds[i] = 8 + Math.random() * 14;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(arr, 3));
-    const pts = new THREE.Points(geo, mistMat);
-    pts.frustumCulled = false;
-    scene.add(pts);
-    mists.push({ geo, speeds, y0: y });
-  }
-  for (const span of FALLS) addMist(span.foot[0], span.foot[1], span.foot[2]);
+  addBuildings(scene);
 
   const trees = scatterTrees(low ? 800 : phone ? 2800 : 4200);
   const pineMat = new THREE.MeshLambertMaterial({
@@ -1852,7 +1380,6 @@ export async function createFlyover(
     groundMat.uniforms.uFogDensity!.value = fogDensity;
     groundMat.uniforms.uExposure!.value = exposure;
     waterMat.uniforms.uFogDensity!.value = fogDensity;
-    fallMat.uniforms.uFogDensity!.value = fogDensity;
     renderer.setClearColor(fogCol, 1);
   }
   applyTod("golden");
@@ -2104,9 +1631,6 @@ export async function createFlyover(
   const timer = new THREE.Timer();
   timer.connect(document);
   const tmp = new THREE.Vector3();
-  const fallA = FALLS[0];
-  const fallB = FALLS[1] ?? FALLS[0];
-
   renderer.setAnimationLoop(() => {
     if (stopped) return;
     timer.update();
@@ -2221,11 +1745,22 @@ export async function createFlyover(
       emitHud();
     }
     audioT += dt;
-    if (audioT > 0.18 && fallA && fallB) {
+    if (audioT > 0.18) {
       audioT = 0;
-      const da = Math.hypot(pos.x - fallA.foot[0], pos.y - fallA.foot[1], pos.z - fallA.foot[2]);
-      const db = Math.hypot(pos.x - fallB.foot[0], pos.y - fallB.foot[1], pos.z - fallB.foot[2]);
-      audio.update(vel.length(), Math.min(da, db));
+      // No major falls in Idyllwild — keep creek ambience distant.
+      let nearWater = 4000;
+      if (FALLS.length > 0) {
+        for (const span of FALLS) {
+          nearWater = Math.min(
+            nearWater,
+            Math.hypot(pos.x - span.foot[0], pos.y - span.foot[1], pos.z - span.foot[2]),
+          );
+        }
+      } else if (RIVER.length > 0) {
+        const mid = RIVER[Math.floor(RIVER.length / 2)]!;
+        nearWater = Math.hypot(pos.x - mid.x, pos.z - mid.z);
+      }
+      audio.update(vel.length(), nearWater);
     }
     renderer.autoClear = false;
     renderer.clear();
@@ -2261,7 +1796,6 @@ export async function createFlyover(
       satTex.dispose();
       rockTex.dispose();
       pineTex.dispose();
-      mistTex.dispose();
       cloudTex.dispose();
       scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
