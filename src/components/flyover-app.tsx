@@ -250,6 +250,7 @@ export function FlyoverApp() {
         <section className="gate">
           <h1>Idyllwild Flyover</h1>
           <p>Arcade drone — personal prototype</p>
+          <p className="published">{__APP_PUBLISHED_AT__}</p>
           <button type="button" onClick={look}>
             Click to fly
           </button>
