@@ -385,8 +385,8 @@ function buildRiver(): THREE.BufferGeometry {
   if (cur.length > 1) groups.push(cur);
   const pos: number[] = [];
   const idx: number[] = [];
-  // Strawberry Creek is a narrow mountain creek (~4–8 m), not a valley river.
-  const half = 3;
+  // Strawberry Creek is a narrow mountain creek (~4–5 m), not a valley river.
+  const half = 2.2;
   for (const group of groups) {
     const pts = densify(group, 28);
     const base = pos.length / 3;
@@ -522,8 +522,10 @@ function gradePath(
     let ly = cy + clamp(terrainHeight(lx, lz) + lift - cy, -cap, cap);
     let ry = cy + clamp(terrainHeight(rx, rz) + lift - cy, -cap, cap);
     if (opts.clear) {
-      ly = Math.max(ly, terrainHeight(lx, lz) + 0.85);
-      ry = Math.max(ry, terrainHeight(rx, rz) + 0.85);
+      // Keep deck just above terrain without a tall village-scale curb wall.
+      const clearLift = Math.max(0.35, Math.min(0.7, lift + 0.12));
+      ly = Math.max(ly, terrainHeight(lx, lz) + clearLift);
+      ry = Math.max(ry, terrainHeight(rx, rz) + clearLift);
     }
     pos[i * 6] = lx;
     pos[i * 6 + 1] = ly;
@@ -552,11 +554,13 @@ function gradePath(
         const y = (sign < 0 ? pos[i * 6 + 1] : pos[i * 6 + 4])!;
         const x = sign < 0 ? pos[i * 6]! : pos[i * 6 + 3]!;
         const z = sign < 0 ? pos[i * 6 + 2]! : pos[i * 6 + 5]!;
-        const ox = x + (sign < 0 ? -dz : dz) * 7;
-        const oz = z + (sign < 0 ? dx : -dx) * 7;
+        // Skirt width scales with the ribbon so village roads don't read as highways.
+        const skirtW = Math.max(1.2, Math.min(4.5, half * 1.15));
+        const ox = x + (sign < 0 ? -dz : dz) * skirtW;
+        const oz = z + (sign < 0 ? dx : -dx) * skirtW;
         const gy = Math.min(y - 0.2, terrainHeight(ox, oz) + 0.3);
-        if (y - gy < 0.7) continue;
-        strip.push({ x, y: y - 0.1, z, gx: ox, gy: Math.max(gy, y - 9), gz: oz });
+        if (y - gy < 0.45) continue;
+        strip.push({ x, y: y - 0.1, z, gx: ox, gy: Math.max(gy, y - 5), gz: oz });
       }
       for (let i = 0; i < strip.length - 1; i++) {
         const a = strip[i]!;
@@ -630,7 +634,7 @@ function layRibbon(
       scene.add(skirtMesh);
     }
     if (opts.center) {
-      const stripe = gradePath(line, Math.max(0.9, half * 0.1), lift + 0.28, { ...opts, skirt: false, center: false });
+      const stripe = gradePath(line, Math.max(0.14, half * 0.07), lift + 0.28, { ...opts, skirt: false, center: false });
       const stripeMat = new THREE.MeshBasicMaterial({
         color: 0x141414,
         side: THREE.DoubleSide,
@@ -791,27 +795,250 @@ function pineGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/** Deterministic hash for stable per-building variety. */
+function buildingHash(i: number, x: number, z: number): number {
+  let h = (Math.imul(i + 1, 374761393) ^ Math.imul(Math.floor(x * 12.9898), 127412617)) >>> 0;
+  h = (h ^ Math.imul(Math.floor(z * 78.233), 917381)) >>> 0;
+  return h;
+}
+
+/** Symmetric triangular gable prism: ridge along +Z, pitch across X, height +Y. */
+function gableRoofGeo(): THREE.BufferGeometry {
+  // Unit prism: X/Z in [-0.5, 0.5], ridge at Y=1, eaves at Y=0.
+  const pos = new Float32Array([
+    // left slope
+    -0.5, 0, -0.5, 0, 1, -0.5, -0.5, 0, 0.5, 0, 1, 0.5,
+    // right slope
+    0.5, 0, -0.5, 0.5, 0, 0.5, 0, 1, -0.5, 0, 1, 0.5,
+    // front gable
+    -0.5, 0, -0.5, 0.5, 0, -0.5, 0, 1, -0.5,
+    // back gable
+    -0.5, 0, 0.5, 0, 1, 0.5, 0.5, 0, 0.5,
+  ]);
+  const uv = new Float32Array([
+    0, 0, 0.5, 1, 1, 0, 0.5, 1, 0, 0, 1, 0, 0.5, 1, 0.5, 1, 0, 0, 1, 0, 0.5, 1, 0, 0, 0.5, 1, 1, 0,
+  ]);
+  const idx = [
+    0, 2, 1, 1, 2, 3, // left slope (outward -X)
+    4, 6, 5, 6, 7, 5, // right slope (outward +X)
+    8, 10, 9, // front gable (outward -Z)
+    11, 13, 12, // back gable (outward +Z)
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeWallTex(): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement("canvas");
+  c.width = s;
+  c.height = s;
+  const g = c.getContext("2d")!;
+  // Cedar / wood siding base.
+  g.fillStyle = "#c4a078";
+  g.fillRect(0, 0, s, s);
+  const plankH = 14;
+  for (let y = 0; y < s; y += plankH) {
+    const shade = 0.92 + ((y * 17) % 7) * 0.012;
+    g.fillStyle = `rgb(${Math.floor(196 * shade)},${Math.floor(160 * shade)},${Math.floor(120 * shade)})`;
+    g.fillRect(0, y, s, plankH - 1);
+    g.fillStyle = "rgba(60,40,24,0.28)";
+    g.fillRect(0, y + plankH - 1, s, 1);
+    // Subtle grain.
+    g.fillStyle = "rgba(90,60,35,0.06)";
+    for (let x = 4; x < s; x += 18 + (y % 5)) {
+      g.fillRect(x, y + 2, 1, plankH - 4);
+    }
+  }
+  // Corner / eave trim boards.
+  g.fillStyle = "#a88860";
+  g.fillRect(0, 0, 10, s);
+  g.fillRect(s - 10, 0, 10, s);
+  g.fillRect(0, 0, s, 8);
+  g.fillStyle = "rgba(40,28,16,0.35)";
+  g.fillRect(9, 0, 1, s);
+  g.fillRect(s - 10, 0, 1, s);
+
+  const drawWindow = (wx: number, wy: number, ww: number, wh: number, lit: boolean) => {
+    g.fillStyle = "#5a4a38";
+    g.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
+    g.fillStyle = lit ? "#d4a86a" : "#1a2830";
+    g.fillRect(wx, wy, ww, wh);
+    if (lit) {
+      g.fillStyle = "rgba(255,220,150,0.35)";
+      g.fillRect(wx, wy, ww, wh);
+    } else {
+      g.fillStyle = "rgba(120,160,180,0.18)";
+      g.fillRect(wx + 2, wy + 2, ww * 0.35, wh * 0.4);
+    }
+    g.strokeStyle = "#3a3028";
+    g.lineWidth = 2;
+    g.strokeRect(wx, wy, ww, wh);
+    g.beginPath();
+    g.moveTo(wx + ww / 2, wy);
+    g.lineTo(wx + ww / 2, wy + wh);
+    g.moveTo(wx, wy + wh / 2);
+    g.lineTo(wx + ww, wy + wh / 2);
+    g.stroke();
+  };
+  // Framed multi-pane windows — upper and ground levels.
+  drawWindow(36, 28, 44, 48, false);
+  drawWindow(176, 28, 44, 48, true);
+  drawWindow(36, 140, 40, 52, false);
+  drawWindow(176, 148, 40, 44, false);
+  // Front door accent on ground level.
+  g.fillStyle = "#4a3424";
+  g.fillRect(108, 150, 40, 90);
+  g.fillStyle = "#6a4a30";
+  g.fillRect(112, 154, 32, 82);
+  g.fillStyle = "#c9a45a";
+  g.beginPath();
+  g.arc(138, 196, 3, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = "rgba(255,255,255,0.12)";
+  g.fillRect(116, 160, 12, 20);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function makeRoofTex(): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement("canvas");
+  c.width = s;
+  c.height = s;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#3a3834";
+  g.fillRect(0, 0, s, s);
+  // Architectural shingles / standing-seam mix.
+  const rowH = 12;
+  for (let y = 0; y < s; y += rowH) {
+    const odd = (y / rowH) % 2;
+    for (let x = odd * 8; x < s; x += 16) {
+      const v = 48 + ((x * 13 + y * 7) % 28);
+      g.fillStyle = `rgb(${v},${v - 2},${v - 6})`;
+      g.fillRect(x, y, 15, rowH - 1);
+      g.fillStyle = "rgba(20,18,16,0.35)";
+      g.fillRect(x, y + rowH - 1, 15, 1);
+      g.fillRect(x + 14, y, 1, rowH);
+    }
+  }
+  // Occasional standing-seam verticals for metal-roof reads.
+  g.fillStyle = "rgba(70,78,72,0.45)";
+  for (let x = 20; x < s; x += 48) {
+    g.fillRect(x, 0, 2, s);
+  }
+  // Darker ridge / eave band cues in the texture.
+  g.fillStyle = "rgba(18,16,14,0.55)";
+  g.fillRect(0, 0, s, 6);
+  g.fillRect(0, s - 6, s, 6);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function makePlinthTex(): THREE.CanvasTexture {
+  const s = 128;
+  const c = document.createElement("canvas");
+  c.width = s;
+  c.height = s;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#7a7368";
+  g.fillRect(0, 0, s, s);
+  // Stacked mountain stone / concrete courses.
+  const rowH = 16;
+  for (let y = 0; y < s; y += rowH) {
+    const odd = (y / rowH) % 2;
+    let x = odd * -10;
+    while (x < s) {
+      const ww = 18 + ((x + y) % 5) * 3;
+      const shade = 0.85 + (((x * 3 + y) % 9) * 0.025);
+      g.fillStyle = `rgb(${Math.floor(118 * shade)},${Math.floor(110 * shade)},${Math.floor(98 * shade)})`;
+      g.fillRect(x + 1, y + 1, ww - 2, rowH - 2);
+      g.strokeStyle = "rgba(40,36,30,0.4)";
+      g.strokeRect(x + 0.5, y + 0.5, ww - 1, rowH - 1);
+      x += ww;
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 /** Real OSM cabin / village footprints seated on mountain terrain. */
 function addBuildings(scene: THREE.Scene): void {
   const n = BUILDINGS.length;
   if (n === 0) return;
 
+  const EAVES = 0.45;
+  const WALL_COLORS = [
+    0xb57a4a, // warm cedar
+    0x8f4a2a, // redwood
+    0xa89070, // weathered pine
+    0x7a8a6a, // sage green
+    0xe8dcc8, // warm mountain cream
+    0x8b3a3a, // muted barn red
+  ];
+  const ROOF_COLORS = [
+    0x2a2826, // charcoal shingle
+    0x2f4a3a, // forest-green metal
+    0x3d2e22, // dark cedar shake
+    0x4a4e52, // weathered slate
+  ];
+
   const wallGeo = new THREE.BoxGeometry(1, 1, 1);
   wallGeo.translate(0, 0.5, 0);
   const plinthGeo = new THREE.BoxGeometry(1, 1, 1);
   plinthGeo.translate(0, 0.5, 0);
-  // Half-slab for pitched roofs (offset so two halves meet at the ridge).
-  const roofHalfGeo = new THREE.BoxGeometry(0.52, 1, 1);
-  roofHalfGeo.translate(0.22, 0.5, 0);
+  const roofGeo = gableRoofGeo();
+  const fasciaGeo = new THREE.BoxGeometry(1, 1, 1);
+  fasciaGeo.translate(0, 0.5, 0);
+  const chimneyGeo = new THREE.BoxGeometry(1, 1, 1);
+  chimneyGeo.translate(0, 0.5, 0);
 
-  const wallMat = new THREE.MeshLambertMaterial({ color: 0xb58a5c });
-  const plinthMat = new THREE.MeshLambertMaterial({ color: 0x6e6558 });
-  const roofMat = new THREE.MeshLambertMaterial({ color: 0x2c241c });
+  const wallTex = makeWallTex();
+  const roofTex = makeRoofTex();
+  const plinthTex = makePlinthTex();
+
+  const wallMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0xffffff });
+  const plinthMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xffffff });
+  const roofMat = new THREE.MeshLambertMaterial({ map: roofTex, color: 0xffffff });
+  const fasciaMat = new THREE.MeshLambertMaterial({ color: 0x1a1510 });
+  const chimneyMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xb0a898 });
+
+  // Pre-count residential chimneys (~45%).
+  const chimneyOf = new Int32Array(n).fill(-1);
+  let chimneyN = 0;
+  for (let i = 0; i < n; i++) {
+    const b = BUILDINGS[i]!;
+    const h = buildingHash(i, b.x, b.z);
+    if (b.w <= 22 && b.d <= 22 && h % 100 < 45) {
+      chimneyOf[i] = chimneyN++;
+    }
+  }
 
   const walls = new THREE.InstancedMesh(wallGeo, wallMat, n);
   const plinths = new THREE.InstancedMesh(plinthGeo, plinthMat, n);
-  const roofL = new THREE.InstancedMesh(roofHalfGeo, roofMat, n);
-  const roofR = new THREE.InstancedMesh(roofHalfGeo, roofMat, n);
+  const roofs = new THREE.InstancedMesh(roofGeo, roofMat, n);
+  const ridges = new THREE.InstancedMesh(fasciaGeo, fasciaMat, n);
+  const eavesL = new THREE.InstancedMesh(fasciaGeo, fasciaMat, n);
+  const eavesR = new THREE.InstancedMesh(fasciaGeo, fasciaMat, n);
+  const chimneys =
+    chimneyN > 0 ? new THREE.InstancedMesh(chimneyGeo, chimneyMat, chimneyN) : null;
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
 
@@ -819,7 +1046,9 @@ function addBuildings(scene: THREE.Scene): void {
     const b = BUILDINGS[i]!;
     const c = Math.cos(b.angle);
     const s = Math.sin(b.angle);
-    const floor = terrainHeight(b.x, b.z) + 0.4;
+    const h = buildingHash(i, b.x, b.z);
+    // Sit snug on the lot; stone plinth carries the downslope gap.
+    const floor = terrainHeight(b.x, b.z) + 0.15;
     let cornerMin = floor;
     for (const [lx, lz] of [
       [-b.w * 0.5, -b.d * 0.5],
@@ -831,7 +1060,6 @@ function addBuildings(scene: THREE.Scene): void {
       const wz = b.z + lx * s + lz * c;
       cornerMin = Math.min(cornerMin, terrainHeight(wx, wz));
     }
-    // Foundation extends down the slope so mountain lots never float.
     const plinthH = clamp(floor - cornerMin + 0.55, 0.9, 8);
 
     dummy.position.set(b.x, floor, b.z);
@@ -839,8 +1067,8 @@ function addBuildings(scene: THREE.Scene): void {
     dummy.scale.set(b.w, b.h, b.d);
     dummy.updateMatrix();
     walls.setMatrixAt(i, dummy.matrix);
-    // Warm timber variation across the village.
-    walls.setColorAt(i, tint.setRGB(0.62 + (i % 7) * 0.03, 0.42 + (i % 5) * 0.025, 0.28 + (i % 3) * 0.02));
+    tint.setHex(WALL_COLORS[h % WALL_COLORS.length]!);
+    walls.setColorAt(i, tint);
 
     dummy.position.set(b.x, floor - plinthH, b.z);
     dummy.rotation.set(0, b.angle, 0);
@@ -848,34 +1076,95 @@ function addBuildings(scene: THREE.Scene): void {
     dummy.updateMatrix();
     plinths.setMatrixAt(i, dummy.matrix);
 
-    const roofH = Math.max(0.55, Math.min(1.6, b.h * 0.22));
-    const roofY = floor + b.h - 0.12;
-    const roofW = b.w + 0.9;
-    const roofD = b.d + 0.7;
+    // Ridge along the longer horizontal axis for a natural mountain roofline.
+    const ridgeAlongW = b.w >= b.d;
+    const across = ridgeAlongW ? b.d : b.w;
+    const along = ridgeAlongW ? b.w : b.d;
+    const large = Math.min(b.w, b.d) > 20;
+    // Steeper cabin pitch reads clearly from drone altitude; campus roofs stay lower.
+    const pitch = large ? 0.2 : 0.55;
+    const roofH = clamp((across * 0.5 + EAVES) * pitch, large ? 0.7 : 1.35, large ? 2.0 : 4.2);
+    const acrossSpan = across + EAVES * 2;
+    const alongSpan = along + EAVES * 2;
+    const roofYaw = b.angle + (ridgeAlongW ? Math.PI / 2 : 0);
+    const roofY = floor + b.h;
+
     dummy.position.set(b.x, roofY, b.z);
-    dummy.rotation.set(0, b.angle, 0.4);
-    dummy.scale.set(roofW, roofH, roofD);
+    dummy.rotation.set(0, roofYaw, 0);
+    dummy.scale.set(acrossSpan, roofH, alongSpan);
     dummy.updateMatrix();
-    roofL.setMatrixAt(i, dummy.matrix);
-    dummy.rotation.set(0, b.angle, -0.4);
+    roofs.setMatrixAt(i, dummy.matrix);
+    tint.setHex(ROOF_COLORS[(h >>> 3) % ROOF_COLORS.length]!);
+    roofs.setColorAt(i, tint);
+
+    // Dark ridge fascia.
+    dummy.position.set(b.x, roofY + roofH - 0.04, b.z);
+    dummy.rotation.set(0, roofYaw, 0);
+    dummy.scale.set(0.14, 0.12, alongSpan + 0.08);
     dummy.updateMatrix();
-    roofR.setMatrixAt(i, dummy.matrix);
+    ridges.setMatrixAt(i, dummy.matrix);
+
+    // Dark eave fascia on both long eaves (local ±X after roofYaw).
+    const eaveLift = 0.08;
+    const eaveOff = acrossSpan * 0.5;
+    const eaveX = Math.cos(roofYaw) * eaveOff;
+    const eaveZ = -Math.sin(roofYaw) * eaveOff;
+    dummy.position.set(b.x - eaveX, roofY - eaveLift, b.z - eaveZ);
+    dummy.rotation.set(0, roofYaw, 0);
+    dummy.scale.set(0.12, 0.14, alongSpan + 0.06);
+    dummy.updateMatrix();
+    eavesL.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(b.x + eaveX, roofY - eaveLift, b.z + eaveZ);
+    dummy.updateMatrix();
+    eavesR.setMatrixAt(i, dummy.matrix);
+
+    const ci = chimneyOf[i]!;
+    if (chimneys && ci >= 0) {
+      // Seat through the roof slope near the ridge.
+      const side = (h >>> 5) & 1 ? 1 : -1;
+      const alongT = (((h >>> 7) % 100) / 100 - 0.5) * along * 0.45;
+      const acrossT = side * across * 0.12;
+      const localX = ridgeAlongW ? alongT : acrossT;
+      const localZ = ridgeAlongW ? acrossT : alongT;
+      const wx = b.x + localX * c - localZ * s;
+      const wz = b.z + localX * s + localZ * c;
+      const chimH = 2.2 + ((h >>> 9) % 5) * 0.2;
+      const chimBase = roofY + roofH * 0.28;
+      dummy.position.set(wx, chimBase, wz);
+      dummy.rotation.set(0, b.angle, 0);
+      dummy.scale.set(0.7, chimH, 0.85);
+      dummy.updateMatrix();
+      chimneys.setMatrixAt(ci, dummy.matrix);
+    }
   }
 
   walls.instanceMatrix.needsUpdate = true;
   if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
   plinths.instanceMatrix.needsUpdate = true;
-  roofL.instanceMatrix.needsUpdate = true;
-  roofR.instanceMatrix.needsUpdate = true;
+  roofs.instanceMatrix.needsUpdate = true;
+  if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
+  ridges.instanceMatrix.needsUpdate = true;
+  eavesL.instanceMatrix.needsUpdate = true;
+  eavesR.instanceMatrix.needsUpdate = true;
   walls.computeBoundingSphere();
   plinths.computeBoundingSphere();
-  roofL.computeBoundingSphere();
-  roofR.computeBoundingSphere();
+  roofs.computeBoundingSphere();
+  ridges.computeBoundingSphere();
+  eavesL.computeBoundingSphere();
+  eavesR.computeBoundingSphere();
   walls.frustumCulled = false;
   plinths.frustumCulled = false;
-  roofL.frustumCulled = false;
-  roofR.frustumCulled = false;
-  scene.add(plinths, walls, roofL, roofR);
+  roofs.frustumCulled = false;
+  ridges.frustumCulled = false;
+  eavesL.frustumCulled = false;
+  eavesR.frustumCulled = false;
+  scene.add(plinths, walls, roofs, ridges, eavesL, eavesR);
+  if (chimneys) {
+    chimneys.instanceMatrix.needsUpdate = true;
+    chimneys.computeBoundingSphere();
+    chimneys.frustumCulled = false;
+    scene.add(chimneys);
+  }
 }
 
 function softTex(): THREE.CanvasTexture {
@@ -1125,9 +1414,10 @@ export async function createFlyover(
     side: THREE.DoubleSide,
   });
   scene.add(new THREE.Mesh(buildRiver(), waterMat));
-  layRibbon(scene, ROADS, 0x6a645c, 0x3c3834, 9, 1.35, {
-    step: 14,
-    smooth: 4,
+  // Mountain-road scale: ~6.4 m two-lane (houses are ~13×9 m median).
+  layRibbon(scene, ROADS, 0x4e4a45, 0x34312d, 3.2, 0.45, {
+    step: 10,
+    smooth: 3,
     cross: 0.05,
     grade: 0.14,
     skirt: true,
@@ -1135,8 +1425,9 @@ export async function createFlyover(
     clear: true,
     center: true,
   });
-  layRibbon(scene, TRAILS, 0x8a6844, 0x5c4630, 3.6, 1.7, {
-    step: 18,
+  // Single-track mountain trails (~2.0 m).
+  layRibbon(scene, TRAILS, 0x8e6e4b, 0x5e4730, 1.0, 0.42, {
+    step: 12,
     smooth: 1,
     cross: 0.55,
     grade: 0.9,
@@ -1145,8 +1436,9 @@ export async function createFlyover(
     clear: false,
     center: false,
   });
-  layRibbon(scene, TRAILS_WIDE.slice(0, 2), 0xd7a15a, 0x4a3014, 7, 1.8, {
-    step: 16,
+  // Fire road / main trail (~3.4 m).
+  layRibbon(scene, TRAILS_WIDE.slice(0, 2), 0xc79558, 0x543818, 1.7, 0.48, {
+    step: 12,
     smooth: 2,
     cross: 0.4,
     grade: 0.75,
@@ -1155,8 +1447,8 @@ export async function createFlyover(
     clear: false,
     center: false,
   });
-  layRibbon(scene, TRAILS_WIDE.slice(2), 0xf2d48a, 0x5c3d12, 11, 2.6, {
-    step: 14,
+  layRibbon(scene, TRAILS_WIDE.slice(2), 0xdcb972, 0x634519, 2.0, 0.52, {
+    step: 12,
     smooth: 1,
     cross: 0.35,
     grade: 0.9,
