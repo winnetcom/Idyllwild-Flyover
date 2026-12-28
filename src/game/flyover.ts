@@ -141,8 +141,13 @@ void main() {
   sat = mix(vec3(luma), sat, 1.16);
   sat = pow(max(sat, vec3(0.0)), vec3(0.94));
   float slope = clamp(1.0 - n.y, 0.0, 1.0);
-  float cliff = smoothstep(0.34, 0.66, slope);
-  float talus = smoothstep(0.08, 0.3, slope);
+  float cliff = smoothstep(0.36, 0.72, slope);
+  float edge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+  float edgeFade = smoothstep(0.0, 0.04, edge);
+  cliff *= mix(0.2, 1.0, edgeFade);
+  float talus = smoothstep(0.1, 0.34, slope) * mix(0.35, 1.0, edgeFade);
+  // Distant steep faces get worse satellite UV stretch — force world-space rock sooner.
+  float stretchFix = smoothstep(0.22, 0.5, slope) * smoothstep(350.0, 1600.0, vDist);
   vec3 bn = pow(abs(n), vec3(5.0));
   bn /= (bn.x + bn.y + bn.z + 1e-4);
   vec3 p = vWorld;
@@ -157,22 +162,33 @@ void main() {
   rock = mix(rock, rock * (0.55 + macro), 0.65);
   float bands = fbm(vec3(vWorld.x * 0.004, vWorld.y * 0.008, vWorld.z * 0.004));
   rock *= 0.82 + 0.32 * bands;
-  vec3 albedo = mix(sat, mix(sat * 0.72, rock, 0.62), talus * (1.0 - cliff));
-  albedo = mix(albedo, rock, cliff);
+  vec3 albedo = mix(sat, mix(sat * 0.85, rock, 0.35), talus * (1.0 - cliff));
+  // Steep faces: tint triplanar rock with satellite color so UV stretch can't
+  // turn granite into a flat gray curtain on the horizon.
+  vec3 cliffAlbedo = rock * (0.55 + 0.95 * sat);
+  float cliffMix = max(cliff, stretchFix * 0.9);
+  albedo = mix(albedo, cliffAlbedo, cliffMix);
   float close = 1.0 - smoothstep(40.0, 220.0, vDist);
   vec3 grit = texture2D(uRock, vWorld.xz / 12.0).rgb;
-  albedo = mix(albedo, albedo * mix(vec3(1.0), grit, 0.5), close * (1.0 - cliff) * 0.18);
+  albedo = mix(albedo, albedo * mix(vec3(1.0), grit, 0.5), close * (1.0 - cliffMix) * 0.18);
   vec3 sun = normalize(uSunDir);
   float ndl = clamp(dot(n, sun) * 0.82 + 0.28, 0.0, 1.0);
-  float ao = mix(1.0, 0.62, cliff) * mix(1.0, 0.84, talus * (1.0 - cliff));
+  float ao = mix(1.0, 0.82, cliffMix * 0.7) * mix(1.0, 0.9, talus * (1.0 - cliff));
   vec3 amb = mix(uGround, uSky, n.y * 0.55 + 0.45);
   vec3 lit = albedo * (amb * 0.28 + uSunColor * ndl) * ao;
   vec3 view = normalize(cameraPosition - vWorld);
   float spec = pow(max(dot(reflect(-sun, n), view), 0.0), 36.0);
-  lit += uSunColor * spec * cliff * 0.28;
+  lit += uSunColor * spec * cliffMix * 0.16;
   lit = mix(lit, vec3(0.62, 0.7, 0.78), smoothstep(8000.0, 22000.0, vDist) * 0.35);
   float fog = 1.0 - exp(-uFogDensity * uFogDensity * vDist * vDist);
-  vec3 outc = mix(lit, uFogColor, clamp(fog, 0.0, 0.82));
+  float rimHaze = (1.0 - edgeFade) * smoothstep(1800.0, 5000.0, vDist);
+  fog = max(fog, rimHaze * 0.28);
+  // Dissolve sheer distant faces into horizon fog so they don't read as a curtain.
+  float faceOn = smoothstep(0.12, 0.6, abs(dot(n, view)));
+  float curtain = stretchFix * faceOn * smoothstep(400.0, 1500.0, vDist);
+  lit = mix(lit, uFogColor, min(curtain * 1.05, 1.0));
+  fog = max(fog, curtain * 0.75);
+  vec3 outc = mix(lit, uFogColor, clamp(fog, 0.0, 0.85));
   gl_FragColor = vec4(outc * uExposure, 1.0);
 }
 `;
@@ -367,6 +383,39 @@ function densify(pts: { x: number; z: number }[], step: number): { x: number; z:
   return out;
 }
 
+/** Terrain height that never samples the OOB sentinel (2600) — clamps into the tile. */
+function boundHeight(x: number, z: number): number {
+  const pad = 4;
+  return terrainHeight(
+    clamp(x, WORLD.xMin + pad, WORLD.xMax - pad),
+    clamp(z, WORLD.zMin + pad, WORLD.zMax - pad),
+  );
+}
+
+function inWorld(x: number, z: number, pad = 8): boolean {
+  return x >= WORLD.xMin + pad && x <= WORLD.xMax - pad && z >= WORLD.zMin + pad && z <= WORLD.zMax - pad;
+}
+
+/** Split OSM polylines into contiguous on-map segments so OOB stubs can't form sky walls. */
+function clipLinesToWorld(lines: { x: number; z: number }[][]): { x: number; z: number }[][] {
+  const out: { x: number; z: number }[][] = [];
+  for (const line of lines) {
+    let cur: { x: number; z: number }[] = [];
+    for (const p of line) {
+      if (inWorld(p.x, p.z)) {
+        cur.push(p);
+      } else if (cur.length > 1) {
+        out.push(cur);
+        cur = [];
+      } else {
+        cur = [];
+      }
+    }
+    if (cur.length > 1) out.push(cur);
+  }
+  return out;
+}
+
 function buildRiver(): THREE.BufferGeometry {
   const groups: { x: number; y: number; z: number }[][] = [];
   let cur: { x: number; y: number; z: number }[] = [];
@@ -475,7 +524,7 @@ function gradePath(
   const line = densify(pts, opts.step);
   const n = line.length;
   const raw = new Array<number>(n);
-  for (let i = 0; i < n; i++) raw[i] = terrainHeight(line[i]!.x, line[i]!.z);
+  for (let i = 0; i < n; i++) raw[i] = boundHeight(line[i]!.x, line[i]!.z);
   let h = raw.slice();
   for (let pass = 0; pass < opts.smooth; pass++) {
     const next = h.slice();
@@ -495,7 +544,10 @@ function gradePath(
     }
   }
   if (opts.clear) {
-    for (let i = 0; i < n; i++) h[i] = Math.max(h[i]!, raw[i]!);
+    // Keep ribbons from sinking underground, but don't restore cliff climbs that grade flattened.
+    for (let i = 0; i < n; i++) {
+      if (h[i]! < raw[i]! - 1.25) h[i] = raw[i]! - 1.25;
+    }
   }
   if (opts.deck) {
     for (let i = 0; i < n; i++) h[i] = deckHeight(line[i]!.x, line[i]!.z, h[i]!);
@@ -504,6 +556,8 @@ function gradePath(
   const skirtPos: number[] = [];
   const skirtIdx: number[] = [];
   const idx: number[] = [];
+  // Max ribbon rise between consecutive samples — blocks sky-wall quads.
+  const maxStepSlope = Math.max(opts.grade, 0.35) * 1.35;
   for (let i = 0; i < n; i++) {
     const prev = line[Math.max(0, i - 1)]!;
     const next = line[Math.min(n - 1, i + 1)]!;
@@ -519,24 +573,34 @@ function gradePath(
     const rx = p.x + dz * half;
     const rz = p.z - dx * half;
     const cap = opts.cross * half;
-    let ly = cy + clamp(terrainHeight(lx, lz) + lift - cy, -cap, cap);
-    let ry = cy + clamp(terrainHeight(rx, rz) + lift - cy, -cap, cap);
+    let ly = cy + clamp(boundHeight(lx, lz) + lift - cy, -cap, cap);
+    let ry = cy + clamp(boundHeight(rx, rz) + lift - cy, -cap, cap);
     if (opts.clear) {
       // Keep deck just above terrain without a tall village-scale curb wall.
       const clearLift = Math.max(0.35, Math.min(0.7, lift + 0.12));
-      ly = Math.max(ly, terrainHeight(lx, lz) + clearLift);
-      ry = Math.max(ry, terrainHeight(rx, rz) + clearLift);
+      ly = Math.max(ly, boundHeight(lx, lz) + clearLift);
+      ry = Math.max(ry, boundHeight(rx, rz) + clearLift);
     }
+    // Never let a single cross-section tip into a cliff face.
+    const mid = (ly + ry) * 0.5;
+    const edgeCap = Math.max(2.5, half * 0.85);
+    ly = clamp(ly, mid - edgeCap, mid + edgeCap);
+    ry = clamp(ry, mid - edgeCap, mid + edgeCap);
     pos[i * 6] = lx;
     pos[i * 6 + 1] = ly;
     pos[i * 6 + 2] = lz;
     pos[i * 6 + 3] = rx;
     pos[i * 6 + 4] = ry;
     pos[i * 6 + 5] = rz;
-    if (i < n - 1) {
-      const a = i * 2;
-      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-    }
+  }
+  // Drop near-vertical quads (OOB / cliff artifacts that read as sky walls).
+  for (let i = 0; i < n - 1; i++) {
+    const horiz = Math.hypot(line[i + 1]!.x - line[i]!.x, line[i + 1]!.z - line[i]!.z) || 1;
+    const y0 = (pos[i * 6 + 1]! + pos[i * 6 + 4]!) * 0.5;
+    const y1 = (pos[(i + 1) * 6 + 1]! + pos[(i + 1) * 6 + 4]!) * 0.5;
+    if (Math.abs(y1 - y0) > maxStepSlope * horiz + 8) continue;
+    const a = i * 2;
+    idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
   }
   if (opts.skirt) {
     // Rebuild skirts as a strip per side so the fill is continuous.
@@ -558,14 +622,16 @@ function gradePath(
         const skirtW = Math.max(1.2, Math.min(4.5, half * 1.15));
         const ox = x + (sign < 0 ? -dz : dz) * skirtW;
         const oz = z + (sign < 0 ? dx : -dx) * skirtW;
-        const gy = Math.min(y - 0.2, terrainHeight(ox, oz) + 0.3);
+        const gy = Math.min(y - 0.2, boundHeight(ox, oz) + 0.3);
         if (y - gy < 0.45) continue;
-        strip.push({ x, y: y - 0.1, z, gx: ox, gy: Math.max(gy, y - 5), gz: oz });
+        // Cap skirt drop so fill never stretches into a vertical wall.
+        strip.push({ x, y: y - 0.1, z, gx: ox, gy: Math.max(gy, y - 3.5), gz: oz });
       }
       for (let i = 0; i < strip.length - 1; i++) {
         const a = strip[i]!;
         const b = strip[i + 1]!;
-        if (Math.hypot(b.x - a.x, b.z - a.z) > 40) continue;
+        const span = Math.hypot(b.x - a.x, b.z - a.z);
+        if (span > 40 || Math.abs(b.y - a.y) > span * 1.2 + 4) continue;
         const base = skirtPos.length / 3;
         skirtPos.push(a.x, a.y, a.z, a.gx, a.gy, a.gz, b.x, b.y, b.z, b.gx, b.gy, b.gz);
         skirtIdx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
@@ -616,7 +682,7 @@ function layRibbon(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  for (const line of lines) {
+  for (const line of clipLinesToWorld(lines)) {
     if (line.length < 2) continue;
     const under = gradePath(line, half * 1.28, lift, opts);
     const over = gradePath(line, half, lift + 0.22, { ...opts, skirt: false });
@@ -916,28 +982,28 @@ function makeRoofTex(): THREE.CanvasTexture {
   c.width = s;
   c.height = s;
   const g = c.getContext("2d")!;
-  g.fillStyle = "#3a3834";
+  g.fillStyle = "#9a948c";
   g.fillRect(0, 0, s, s);
-  // Architectural shingles / standing-seam mix.
+  // Architectural shingles / standing-seam mix — light midtones so instance tints read in daylight.
   const rowH = 12;
   for (let y = 0; y < s; y += rowH) {
     const odd = (y / rowH) % 2;
     for (let x = odd * 8; x < s; x += 16) {
-      const v = 48 + ((x * 13 + y * 7) % 28);
-      g.fillStyle = `rgb(${v},${v - 2},${v - 6})`;
+      const v = 140 + ((x * 13 + y * 7) % 40);
+      g.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
       g.fillRect(x, y, 15, rowH - 1);
-      g.fillStyle = "rgba(20,18,16,0.35)";
+      g.fillStyle = "rgba(60,54,48,0.22)";
       g.fillRect(x, y + rowH - 1, 15, 1);
       g.fillRect(x + 14, y, 1, rowH);
     }
   }
   // Occasional standing-seam verticals for metal-roof reads.
-  g.fillStyle = "rgba(70,78,72,0.45)";
+  g.fillStyle = "rgba(160,168,158,0.45)";
   for (let x = 20; x < s; x += 48) {
     g.fillRect(x, 0, 2, s);
   }
   // Darker ridge / eave band cues in the texture.
-  g.fillStyle = "rgba(18,16,14,0.55)";
+  g.fillStyle = "rgba(50,46,40,0.35)";
   g.fillRect(0, 0, s, 6);
   g.fillRect(0, s - 6, s, 6);
 
@@ -994,10 +1060,10 @@ function addBuildings(scene: THREE.Scene): void {
     0x8b3a3a, // muted barn red
   ];
   const ROOF_COLORS = [
-    0x2a2826, // charcoal shingle
-    0x2f4a3a, // forest-green metal
-    0x3d2e22, // dark cedar shake
-    0x4a4e52, // weathered slate
+    0x8a8680, // charcoal shingle
+    0x5f8a68, // forest-green metal
+    0x9a7350, // cedar brown shake
+    0x8890a0, // weathered slate
   ];
 
   const wallGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -1016,7 +1082,13 @@ function addBuildings(scene: THREE.Scene): void {
 
   const wallMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0xffffff });
   const plinthMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xffffff });
-  const roofMat = new THREE.MeshLambertMaterial({ map: roofTex, color: 0xffffff });
+  const roofMat = new THREE.MeshLambertMaterial({
+    map: roofTex,
+    color: 0xffffff,
+    emissive: 0x5a564e,
+    emissiveMap: roofTex,
+    emissiveIntensity: 0.35,
+  });
   const fasciaMat = new THREE.MeshLambertMaterial({ color: 0x1a1510 });
   const chimneyMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xb0a898 });
 
