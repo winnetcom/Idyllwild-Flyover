@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
+// @ts-expect-error JS helper alongside the TS vite config
+import { formatPublishedAt } from "./scripts/build-published-at.mjs";
 
 const outDir = resolve("ios/YosemiteFlyover/WebBundle");
 
@@ -45,6 +47,10 @@ export default defineConfig({
   root: ".",
   publicDir: false,
   resolve: { tsconfigPaths: true },
+  // Injected at build time so the iOS start screen shows when this bundle was built.
+  define: {
+    __APP_PUBLISHED_AT__: JSON.stringify(formatPublishedAt()),
+  },
   plugins: [stripGoogleFonts(), react(), tailwindcss(), finalizeIosBundle()],
   build: {
     outDir,
