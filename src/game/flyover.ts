@@ -1642,8 +1642,12 @@ export async function createFlyover(
   let pitch = -0.04;
   let bank = 0;
   let cruise = 42;
-  let wpIndex = 0;
-  let tod: TimeOfDay = "golden";
+  const startWpIndex = Math.max(
+    0,
+    WAYPOINTS.findIndex((w) => w.id === "idyllwild-garage"),
+  );
+  let wpIndex = startWpIndex;
+  let tod: TimeOfDay = "midday";
   let blend: Blend | null = null;
   let didEngage = false;
   let hudT = 0;
@@ -1715,7 +1719,7 @@ export async function createFlyover(
     hooks.onPlaces(spots.map((s) => ({ id: s.id, name: s.name, saved: Boolean(s.saved) })));
   }
 
-  placeAt(WAYPOINTS[0]!, true);
+  placeAt(WAYPOINTS[startWpIndex]!, true);
   refreshMarks();
   publishPlaces();
 
@@ -1746,7 +1750,8 @@ export async function createFlyover(
     waterMat.uniforms.uFogDensity!.value = fogDensity;
     renderer.setClearColor(fogCol, 1);
   }
-  applyTod("golden");
+  // Always open in daylight; cycleLight still walks golden → midday → dusk afterward.
+  applyTod("midday");
 
   function emitHud(): void {
     const h = terrainHeight(pos.x, pos.z);
