@@ -35,6 +35,16 @@ RANK = {
 # Spacing between candidate labels along each way (meters), by rank.
 STEP = [240, 220, 170, 150, 120, 110]
 
+# Prefer the familiar route number over the long OSM name / bare ref.
+DISPLAY_NAME = {
+    "Banning-Idyllwild Panoramic Highway": "Highway 243",
+    "CA 243": "Highway 243",
+}
+
+
+def display_name(name: str) -> str:
+    return DISPLAY_NAME.get(name, name)
+
 
 def fetch_ways(south: float, west: float, north: float, east: float) -> list[dict]:
     nx, ny = 3, 3
@@ -77,6 +87,7 @@ def fetch_ways(south: float, west: float, north: float, east: float) -> list[dic
                 name = tags.get("name") or tags.get("ref")
                 if not name:
                     continue
+                name = display_name(name)
                 geom = [
                     nodes[nd.attrib["ref"]]
                     for nd in way.findall("nd")
@@ -114,7 +125,7 @@ def bake(ways: list[dict], meta: dict) -> list[dict]:
     for way in ways:
         rank = RANK[way["highway"]]
         step = STEP[rank]
-        name = way["name"]
+        name = display_name(way["name"])
         pts: list[tuple[float, float] | None] = []
         for lat, lon in way["geom"]:
             x, z = to_xz(lat, lon)
