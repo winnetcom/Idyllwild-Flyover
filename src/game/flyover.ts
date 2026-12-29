@@ -1312,11 +1312,11 @@ function makeRoadLabelTexture(text: string): THREE.CanvasTexture {
   c.height = lines.length > 1 ? 120 : 88;
   const g = c.getContext("2d")!;
   g.clearRect(0, 0, c.width, c.height);
-  g.font = "600 34px Outfit, sans-serif";
+  g.font = "600 38px Outfit, sans-serif";
   g.textAlign = "center";
   g.textBaseline = "middle";
   const midY = c.height * 0.5;
-  const lineH = 36;
+  const lineH = 40;
   const startY = lines.length > 1 ? midY - lineH * 0.5 : midY;
   // Faint bar so text stays readable without competing with place-name pills.
   let maxW = 0;
@@ -2281,15 +2281,15 @@ export async function createFlyover(
       const slot = roadSlots[i]!;
       if (!slot.sprite.visible) continue;
       const d = tmp.copy(slot.sprite.position).sub(pos).length();
-      const sc = clamp(d * 0.015, 10, 78);
+      const sc = clamp(d * 0.018, 18, 96);
       const aspect = slot.mat.map
         ? (slot.mat.map.image as HTMLCanvasElement).width /
           Math.max(1, (slot.mat.map.image as HTMLCanvasElement).height)
         : 6;
       slot.sprite.scale.set(sc * aspect * 0.92, sc, 1);
-      const near = clamp((d - 70) / 160, 0, 1);
+      const near = clamp((d - 55) / 140, 0, 1);
       const far = clamp(1.02 - d / Math.max(900, ROAD_RANGE[slot.rank]! * 1.05), 0, 1);
-      slot.mat.opacity = near * far * 0.7;
+      slot.mat.opacity = near * far * 0.74;
     }
 
     hudT += dt;
