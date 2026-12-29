@@ -24,6 +24,8 @@ export type FallSpan = {
   width: number;
 };
 export type LabelPoint = { name: string; x: number; y: number; z: number };
+/** Pre-baked OSM road-name candidates (world x/z). rank: 0 primary … 5 service. */
+export type RoadLabelPoint = { name: string; rank: number; x: number; z: number };
 /** OSM footprint: center x/z, width, depth, yaw (rad), wall height (m). */
 export type BuildingFootprint = {
   x: number;
@@ -73,6 +75,7 @@ export let WAYPOINTS: Waypoint[] = [];
 export let RIVER: RiverPoint[] = [];
 export let FALLS: FallSpan[] = [];
 export let LABELS: LabelPoint[] = [];
+export let ROAD_LABELS: RoadLabelPoint[] = [];
 export let ROADS: PathPoint[][] = [];
 export let TRAILS: PathPoint[][] = [];
 export let TRAILS_WIDE: PathPoint[][] = [];
@@ -86,11 +89,12 @@ let buildingCells: Map<string, number[]> | null = null;
 const BUILDING_CELL = 48;
 
 export async function loadTerrain(): Promise<void> {
-  const [metaRes, elevRes, routeRes, buildingRes] = await Promise.all([
+  const [metaRes, elevRes, routeRes, buildingRes, roadLabelRes] = await Promise.all([
     fetch("/terrain/meta.json"),
     fetch("/terrain/elev.bin"),
     fetch("/terrain/routes.json"),
     fetch("/terrain/buildings.json"),
+    fetch("/terrain/road-labels.json"),
   ]);
   if (!metaRes.ok || !elevRes.ok) throw new Error("terrain");
   meta = (await metaRes.json()) as Meta;
@@ -116,6 +120,7 @@ export async function loadTerrain(): Promise<void> {
   RIVER = meta.river;
   FALLS = meta.falls;
   LABELS = meta.labels;
+  ROAD_LABELS = [];
   ROADS = [];
   TRAILS = [];
   TRAILS_WIDE = [];
@@ -148,6 +153,21 @@ export async function loadTerrain(): Promise<void> {
       if (bucket) bucket.push(i);
       else buildingCells.set(key, [i]);
     }
+  }
+  if (roadLabelRes.ok) {
+    const payload = (await roadLabelRes.json()) as {
+      labels?: { name?: unknown; rank?: unknown; x?: unknown; z?: unknown }[];
+    };
+    const rows = payload.labels ?? [];
+    const out: RoadLabelPoint[] = [];
+    for (const row of rows) {
+      if (typeof row.name !== "string" || !row.name) continue;
+      if (typeof row.rank !== "number" || !Number.isFinite(row.rank)) continue;
+      if (typeof row.x !== "number" || !Number.isFinite(row.x)) continue;
+      if (typeof row.z !== "number" || !Number.isFinite(row.z)) continue;
+      out.push({ name: row.name, rank: row.rank | 0, x: row.x, z: row.z });
+    }
+    ROAD_LABELS = out;
   }
 }
 

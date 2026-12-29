@@ -5,6 +5,7 @@ import {
   FALLS,
   LABELS,
   RIVER,
+  ROAD_LABELS,
   ROADS,
   TRAILS,
   TRAILS_WIDE,
@@ -19,6 +20,7 @@ import {
   scatterTrees,
   slopeAt,
   terrainHeight,
+  type RoadLabelPoint,
   type Waypoint,
 } from "@/game/terrain";
 import type { FlyoverApi, HudSnapshot, TimeOfDay, TouchState } from "@/game/types";
@@ -1278,6 +1280,66 @@ function labelSprite(text: string): THREE.Sprite {
   return s;
 }
 
+/** Max camera distance (m) at which a road label of each rank may appear. */
+const ROAD_RANGE = [5200, 4000, 2600, 1700, 1100, 850];
+/** Min spacing (m) between two labels of the same name. */
+const ROAD_SAME = [780, 680, 560, 480, 400, 360];
+/** Soft min spacing (m) between any two active road labels. */
+const ROAD_SEP = [220, 200, 170, 150, 130, 120];
+
+function roadLabelLines(text: string): string[] {
+  if (text.length <= 22) return [text];
+  const parts = text.split(/\s+/);
+  if (parts.length < 2) return [text];
+  let best = 1;
+  let bestScore = Infinity;
+  for (let i = 1; i < parts.length; i++) {
+    const a = parts.slice(0, i).join(" ");
+    const b = parts.slice(i).join(" ");
+    const score = Math.abs(a.length - b.length) + Math.max(a.length, b.length) * 0.15;
+    if (score < bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  }
+  return [parts.slice(0, best).join(" "), parts.slice(best).join(" ")];
+}
+
+function makeRoadLabelTexture(text: string): THREE.CanvasTexture {
+  const lines = roadLabelLines(text);
+  const c = document.createElement("canvas");
+  c.width = 640;
+  c.height = lines.length > 1 ? 120 : 88;
+  const g = c.getContext("2d")!;
+  g.clearRect(0, 0, c.width, c.height);
+  g.font = "600 38px Outfit, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  const midY = c.height * 0.5;
+  const lineH = 40;
+  const startY = lines.length > 1 ? midY - lineH * 0.5 : midY;
+  // Faint bar so text stays readable without competing with place-name pills.
+  let maxW = 0;
+  for (const line of lines) maxW = Math.max(maxW, g.measureText(line).width);
+  const barW = Math.min(c.width - 16, maxW + 36);
+  g.fillStyle = "rgba(22, 18, 14, 0.38)";
+  g.beginPath();
+  g.roundRect((c.width - barW) / 2, 10, barW, c.height - 20, 10);
+  g.fill();
+  g.lineWidth = 4;
+  g.strokeStyle = "rgba(18, 14, 10, 0.78)";
+  g.fillStyle = "#f3ebdc";
+  for (let i = 0; i < lines.length; i++) {
+    const y = startY + i * lineH;
+    g.strokeText(lines[i]!, c.width / 2, y);
+    g.fillText(lines[i]!, c.width / 2, y);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function buildDrone(): { root: THREE.Group; rotors: THREE.Group[] } {
   const root = new THREE.Group();
   const shell = new THREE.MeshLambertMaterial({ color: 0xd7dbd6 });
@@ -1610,6 +1672,108 @@ export async function createFlyover(
     scene.add(s);
     return s;
   });
+
+  const roadLabelMax = low ? 8 : phone ? 11 : 14;
+  const roadTexCache = new Map<string, THREE.CanvasTexture>();
+  const roadSlots: {
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+    name: string;
+    rank: number;
+  }[] = [];
+  for (let i = 0; i < roadLabelMax; i++) {
+    const mat = new THREE.SpriteMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      opacity: 0,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.center.set(0.5, 0.35);
+    sprite.visible = false;
+    sprite.renderOrder = 2;
+    scene.add(sprite);
+    roadSlots.push({ sprite, mat, name: "", rank: 5 });
+  }
+  const roadPick: { c: RoadLabelPoint; d: number; score: number }[] = [];
+  let roadLabelT = 0;
+
+  function roadTexture(name: string): THREE.CanvasTexture {
+    let tex = roadTexCache.get(name);
+    if (!tex) {
+      tex = makeRoadLabelTexture(name);
+      roadTexCache.set(name, tex);
+    }
+    return tex;
+  }
+
+  function nearPlaceLabel(x: number, z: number): boolean {
+    for (let i = 0; i < LABELS.length; i++) {
+      const p = LABELS[i]!;
+      if (Math.hypot(p.x - x, p.z - z) < 95) return true;
+    }
+    return false;
+  }
+
+  function refreshRoadLabels(): void {
+    roadPick.length = 0;
+    const n = ROAD_LABELS.length;
+    for (let i = 0; i < n; i++) {
+      const c = ROAD_LABELS[i]!;
+      const rank = c.rank < 0 ? 5 : c.rank > 5 ? 5 : c.rank;
+      const range = ROAD_RANGE[rank]!;
+      const dx = c.x - pos.x;
+      const dz = c.z - pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > range || d < 55) continue;
+      if (nearPlaceLabel(c.x, c.z)) continue;
+      // Prefer major roads at distance; residential only when close.
+      const score = d * (1 + rank * 0.22) - (5 - rank) * 180;
+      roadPick.push({ c, d, score });
+    }
+    roadPick.sort((a, b) => a.score - b.score);
+
+    const chosen: { c: RoadLabelPoint; d: number }[] = [];
+    for (let i = 0; i < roadPick.length && chosen.length < roadLabelMax; i++) {
+      const item = roadPick[i]!;
+      const rank = item.c.rank < 0 ? 5 : item.c.rank > 5 ? 5 : item.c.rank;
+      const sameMin = ROAD_SAME[rank]!;
+      const sepMin = ROAD_SEP[rank]!;
+      let ok = true;
+      for (let j = 0; j < chosen.length; j++) {
+        const o = chosen[j]!;
+        const gap = Math.hypot(item.c.x - o.c.x, item.c.z - o.c.z);
+        if (item.c.name === o.c.name && gap < sameMin) {
+          ok = false;
+          break;
+        }
+        if (gap < sepMin) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) chosen.push({ c: item.c, d: item.d });
+    }
+
+    for (let i = 0; i < roadSlots.length; i++) {
+      const slot = roadSlots[i]!;
+      const pick = chosen[i];
+      if (!pick) {
+        slot.sprite.visible = false;
+        slot.name = "";
+        continue;
+      }
+      if (slot.name !== pick.c.name) {
+        slot.mat.map = roadTexture(pick.c.name);
+        slot.mat.needsUpdate = true;
+        slot.name = pick.c.name;
+      }
+      slot.rank = pick.c.rank < 0 ? 5 : pick.c.rank > 5 ? 5 : pick.c.rank;
+      const y = terrainHeight(pick.c.x, pick.c.z) + 7.5;
+      slot.sprite.position.set(pick.c.x, y, pick.c.z);
+      slot.sprite.visible = true;
+    }
+  }
 
   const markMat: THREE.MeshBasicMaterial[] = [];
   WAYPOINTS.forEach((wp) => {
@@ -2108,6 +2272,26 @@ export async function createFlyover(
       mat.opacity = near * far * 0.82;
     }
 
+    roadLabelT += dt;
+    if (roadLabelT > 0.22) {
+      roadLabelT = 0;
+      refreshRoadLabels();
+    }
+    for (let i = 0; i < roadSlots.length; i++) {
+      const slot = roadSlots[i]!;
+      if (!slot.sprite.visible) continue;
+      const d = tmp.copy(slot.sprite.position).sub(pos).length();
+      const sc = clamp(d * 0.018, 18, 96);
+      const aspect = slot.mat.map
+        ? (slot.mat.map.image as HTMLCanvasElement).width /
+          Math.max(1, (slot.mat.map.image as HTMLCanvasElement).height)
+        : 6;
+      slot.sprite.scale.set(sc * aspect * 0.92, sc, 1);
+      const near = clamp((d - 55) / 140, 0, 1);
+      const far = clamp(1.02 - d / Math.max(900, ROAD_RANGE[slot.rank]! * 1.05), 0, 1);
+      slot.mat.opacity = near * far * 0.74;
+    }
+
     hudT += dt;
     if (hudT > 0.1) {
       hudT = 0;
@@ -2166,6 +2350,8 @@ export async function createFlyover(
       rockTex.dispose();
       pineTex.dispose();
       cloudTex.dispose();
+      for (const tex of roadTexCache.values()) tex.dispose();
+      roadTexCache.clear();
       scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
