@@ -30,6 +30,10 @@ export type HudSnapshot = {
   engaged: boolean;
 };
 
+export type DevLayer = "buildings" | "trees";
+export type DevTool = "select" | "add";
+export type DevTreeKind = "pine" | "sequoia";
+
 export type DevBuildingSnapshot = {
   slot: number;
   x: number;
@@ -38,6 +42,14 @@ export type DevBuildingSnapshot = {
   d: number;
   angle: number;
   h: number;
+} | null;
+
+export type DevTreeSnapshot = {
+  id: string;
+  x: number;
+  z: number;
+  s: number;
+  kind: DevTreeKind;
 } | null;
 
 export type FlyoverApi = {
@@ -55,15 +67,21 @@ export type FlyoverApi = {
   enterDevMode: () => void;
   exitDevMode: () => void;
   isDevMode: () => boolean;
-  setDevTool: (tool: "select" | "add") => void;
-  getDevTool: () => "select" | "add";
+  setDevLayer: (layer: DevLayer) => void;
+  getDevLayer: () => DevLayer;
+  setDevTool: (tool: DevTool) => void;
+  getDevTool: () => DevTool;
+  setDevTreeKind: (kind: DevTreeKind) => void;
+  getDevTreeKind: () => DevTreeKind;
   rotateSelected: (deltaRad: number) => void;
+  /** Buildings: dw/dd/dh. Trees: only dh is used as height-scale delta. */
   resizeSelected: (dw: number, dd: number, dh: number) => void;
   deleteSelected: () => void;
   undoDevEdit: () => void;
   resetBuildingEdits: () => void;
   exportBuildingEdits: () => string;
   getSelectedBuilding: () => DevBuildingSnapshot;
+  getSelectedTree: () => DevTreeSnapshot;
 };
 
 export function createTouch(): TouchState {

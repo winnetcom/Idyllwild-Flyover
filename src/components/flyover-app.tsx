@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { createTouch, type DevBuildingSnapshot, type FlyoverApi, type HudSnapshot } from "@/game/types";
+import {
+  createTouch,
+  type DevBuildingSnapshot,
+  type DevLayer,
+  type DevTool,
+  type DevTreeKind,
+  type DevTreeSnapshot,
+  type FlyoverApi,
+  type HudSnapshot,
+} from "@/game/types";
 
 const INITIAL: HudSnapshot = {
   alt: 0,
@@ -43,8 +52,11 @@ export function FlyoverApp() {
   const [showInfo, setShowInfo] = useState(false);
   const [placeName, setPlaceName] = useState("");
   const [devMode, setDevMode] = useState(false);
-  const [devTool, setDevTool] = useState<"select" | "add">("select");
+  const [devLayer, setDevLayer] = useState<DevLayer>("buildings");
+  const [devTool, setDevTool] = useState<DevTool>("select");
+  const [treeKind, setTreeKind] = useState<DevTreeKind>("pine");
   const [selected, setSelected] = useState<DevBuildingSnapshot>(null);
+  const [selectedTree, setSelectedTree] = useState<DevTreeSnapshot>(null);
   const [exportText, setExportText] = useState<string | null>(null);
   const [devNote, setDevNote] = useState<string | null>(null);
 
@@ -52,7 +64,10 @@ export function FlyoverApp() {
     const api = apiRef.current;
     if (!api) return;
     setSelected(api.getSelectedBuilding());
+    setSelectedTree(api.getSelectedTree());
     setDevTool(api.getDevTool());
+    setDevLayer(api.getDevLayer());
+    setTreeKind(api.getDevTreeKind());
   }
 
   useEffect(() => {
@@ -80,6 +95,7 @@ export function FlyoverApp() {
           setDevMode(on);
           if (!on) {
             setSelected(null);
+            setSelectedTree(null);
             setExportText(null);
             setDevNote(null);
           }
@@ -176,6 +192,8 @@ export function FlyoverApp() {
   ]
     .filter(Boolean)
     .join(" ");
+
+  const hasSelection = devLayer === "buildings" ? Boolean(selected) : Boolean(selectedTree);
 
   return (
     <div className={rootClass}>
@@ -341,8 +359,28 @@ export function FlyoverApp() {
       {fail ? <p className="fail">{fail}</p> : null}
       <p className="legend">Esc releases the mouse · stay above the granite</p>
       {devMode ? (
-        <div className="dev-panel" role="region" aria-label="Building editor">
+        <div className="dev-panel" role="region" aria-label="Scene editor">
           <div className="dev-row">
+            <button
+              type="button"
+              data-on={devLayer === "buildings" ? "true" : "false"}
+              onClick={() => {
+                apiRef.current?.setDevLayer("buildings");
+                setDevLayer("buildings");
+              }}
+            >
+              Bldgs
+            </button>
+            <button
+              type="button"
+              data-on={devLayer === "trees" ? "true" : "false"}
+              onClick={() => {
+                apiRef.current?.setDevLayer("trees");
+                setDevLayer("trees");
+              }}
+            >
+              Trees
+            </button>
             <button
               type="button"
               data-on={devTool === "select" ? "true" : "false"}
@@ -363,29 +401,80 @@ export function FlyoverApp() {
             >
               Add
             </button>
-            <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
-              Undo
-            </button>
-            <button type="button" onClick={() => void onExport()}>
-              Export
-            </button>
           </div>
+          {devLayer === "trees" ? (
+            <div className="dev-row">
+              <button
+                type="button"
+                data-on={treeKind === "pine" ? "true" : "false"}
+                onClick={() => {
+                  apiRef.current?.setDevTreeKind("pine");
+                  setTreeKind("pine");
+                }}
+              >
+                Pine
+              </button>
+              <button
+                type="button"
+                data-on={treeKind === "sequoia" ? "true" : "false"}
+                onClick={() => {
+                  apiRef.current?.setDevTreeKind("sequoia");
+                  setTreeKind("sequoia");
+                }}
+              >
+                Sequoia
+              </button>
+              <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
+                Undo
+              </button>
+              <button type="button" onClick={() => void onExport()}>
+                Export
+              </button>
+            </div>
+          ) : (
+            <div className="dev-row">
+              <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
+                Undo
+              </button>
+              <button type="button" onClick={() => void onExport()}>
+                Export
+              </button>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() => apiRef.current?.rotateSelected(-Math.PI / 12)}
+              >
+                Rot −
+              </button>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() => apiRef.current?.rotateSelected(Math.PI / 12)}
+              >
+                Rot +
+              </button>
+            </div>
+          )}
           <div className="dev-row">
-            <button
-              type="button"
-              disabled={!selected}
-              onClick={() => apiRef.current?.rotateSelected(-Math.PI / 12)}
-            >
-              Rot −
-            </button>
-            <button
-              type="button"
-              disabled={!selected}
-              onClick={() => apiRef.current?.rotateSelected(Math.PI / 12)}
-            >
-              Rot +
-            </button>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.deleteSelected()}>
+            {devLayer === "trees" ? (
+              <>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => apiRef.current?.rotateSelected(-Math.PI / 12)}
+                >
+                  Rot −
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => apiRef.current?.rotateSelected(Math.PI / 12)}
+                >
+                  Rot +
+                </button>
+              </>
+            ) : null}
+            <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.deleteSelected()}>
               Delete
             </button>
             <button
@@ -398,41 +487,84 @@ export function FlyoverApp() {
             >
               Reset
             </button>
+            {devLayer === "buildings" ? (
+              <>
+                <span className="dev-spacer" />
+              </>
+            ) : null}
           </div>
-          <div className="dev-row dev-size">
-            <span>W</span>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(-1, 0, 0)}>
-              −
-            </button>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(1, 0, 0)}>
-              +
-            </button>
-            <span>D</span>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, -1, 0)}>
-              −
-            </button>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, 1, 0)}>
-              +
-            </button>
-            <span>H</span>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, 0, -0.5)}>
-              −
-            </button>
-            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, 0, 0.5)}>
-              +
-            </button>
-          </div>
+          {devLayer === "buildings" ? (
+            <div className="dev-row dev-size">
+              <span>W</span>
+              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(-1, 0, 0)}>
+                −
+              </button>
+              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(1, 0, 0)}>
+                +
+              </button>
+              <span>D</span>
+              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, -1, 0)}>
+                −
+              </button>
+              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 1, 0)}>
+                +
+              </button>
+              <span>H</span>
+              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 0, -0.5)}>
+                −
+              </button>
+              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 0, 0.5)}>
+                +
+              </button>
+            </div>
+          ) : (
+            <div className="dev-row dev-size-tree">
+              <span>Ht</span>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() =>
+                  apiRef.current?.resizeSelected(
+                    0,
+                    0,
+                    (selectedTree?.kind ?? treeKind) === "pine" ? -1 : -0.1,
+                  )
+                }
+              >
+                −
+              </button>
+              <button
+                type="button"
+                disabled={!hasSelection}
+                onClick={() =>
+                  apiRef.current?.resizeSelected(
+                    0,
+                    0,
+                    (selectedTree?.kind ?? treeKind) === "pine" ? 1 : 0.1,
+                  )
+                }
+              >
+                +
+              </button>
+            </div>
+          )}
           <p className="dev-status">
             {devNote
               ? devNote
-              : selected
+              : selected && devLayer === "buildings"
                 ? `Bldg ${selected.slot} · ${selected.w.toFixed(1)}×${selected.d.toFixed(1)}×${selected.h.toFixed(1)} m`
-                : devTool === "add"
-                  ? "Tap ground to place a building"
-                  : "Tap a building to select · drag to move"}
+                : selectedTree && devLayer === "trees"
+                  ? `${selectedTree.kind} ${selectedTree.id} · h ${selectedTree.s.toFixed(1)}`
+                  : devTool === "add"
+                    ? devLayer === "trees"
+                      ? `Tap to place a ${treeKind}`
+                      : "Tap ground to place a building"
+                    : devLayer === "trees"
+                      ? "Tap a tree to select · drag to move"
+                      : "Tap a building to select · drag to move"}
           </p>
           {exportText ? (
-            <textarea className="dev-export" readOnly value={exportText} aria-label="Exported building edits" />
+            <textarea className="dev-export" readOnly value={exportText} aria-label="Exported scene edits" />
           ) : null}
           <button type="button" className="dev-exit" onClick={() => apiRef.current?.exitDevMode()}>
             Exit Dev
@@ -456,71 +588,38 @@ export function FlyoverApp() {
           <i ref={knob} />
         </div>
         <div className="pad">
-          {devMode ? (
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              touch.up = 1;
+            }}
+            onPointerUp={() => {
+              touch.up = 0;
+            }}
+            onPointerCancel={() => {
+              touch.up = 0;
+            }}
+          >
+            ↑ Up
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              touch.up = -1;
+            }}
+            onPointerUp={() => {
+              touch.up = 0;
+            }}
+            onPointerCancel={() => {
+              touch.up = 0;
+            }}
+          >
+            ↓ Down
+          </button>
+          {!devMode ? (
             <>
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  touch.up = 1;
-                }}
-                onPointerUp={() => {
-                  touch.up = 0;
-                }}
-                onPointerCancel={() => {
-                  touch.up = 0;
-                }}
-              >
-                ↑ Up
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  touch.up = -1;
-                }}
-                onPointerUp={() => {
-                  touch.up = 0;
-                }}
-                onPointerCancel={() => {
-                  touch.up = 0;
-                }}
-              >
-                ↓ Down
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  touch.up = 1;
-                }}
-                onPointerUp={() => {
-                  touch.up = 0;
-                }}
-                onPointerCancel={() => {
-                  touch.up = 0;
-                }}
-              >
-                ↑ Up
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  touch.up = -1;
-                }}
-                onPointerUp={() => {
-                  touch.up = 0;
-                }}
-                onPointerCancel={() => {
-                  touch.up = 0;
-                }}
-              >
-                ↓ Down
-              </button>
               <button
                 type="button"
                 className="boost"
@@ -544,7 +643,7 @@ export function FlyoverApp() {
                 Faster {">"}
               </button>
             </>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

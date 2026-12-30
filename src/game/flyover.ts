@@ -34,7 +34,16 @@ import {
   type RoadLabelPoint,
   type Waypoint,
 } from "@/game/terrain";
-import type { FlyoverApi, HudSnapshot, TimeOfDay, TouchState } from "@/game/types";
+import { createTreeSystem } from "@/game/trees";
+import type {
+  DevLayer,
+  DevTool,
+  DevTreeKind,
+  FlyoverApi,
+  HudSnapshot,
+  TimeOfDay,
+  TouchState,
+} from "@/game/types";
 
 const LIM = (80 * Math.PI) / 180;
 const TOD_ORDER: TimeOfDay[] = ["golden", "midday", "dusk"];
@@ -306,8 +315,12 @@ const noop: FlyoverApi = {
   enterDevMode() {},
   exitDevMode() {},
   isDevMode: () => false,
+  setDevLayer() {},
+  getDevLayer: () => "buildings",
   setDevTool() {},
   getDevTool: () => "select",
+  setDevTreeKind() {},
+  getDevTreeKind: () => "pine",
   rotateSelected() {},
   resizeSelected() {},
   deleteSelected() {},
@@ -315,6 +328,7 @@ const noop: FlyoverApi = {
   resetBuildingEdits() {},
   exportBuildingEdits: () => "{}\n",
   getSelectedBuilding: () => null,
+  getSelectedTree: () => null,
 };
 
 function clamp(v: number, a: number, b: number): number {
@@ -1249,7 +1263,7 @@ export async function createFlyover(
   const buildings = createBuildingSystem(scene, sessionEdits);
   addIdypark(scene);
 
-  const trees = scatterTrees(low ? 800 : phone ? 2800 : 4200);
+  const forest = scatterTrees(low ? 800 : phone ? 2800 : 4200);
   const pineMat = new THREE.MeshLambertMaterial({
     map: pineTex,
     alphaTest: 0.34,
@@ -1257,21 +1271,7 @@ export async function createFlyover(
     color: 0xe7f0dc,
   });
   const pine = pineGeometry();
-  const treeMesh = new THREE.InstancedMesh(pine, pineMat, Math.max(1, trees.length));
-  const dummy = new THREE.Object3D();
-  const tint = new THREE.Color();
-  trees.forEach((t, i) => {
-    dummy.position.set(t.x, t.y, t.z);
-    dummy.rotation.set(0, t.rot, 0);
-    dummy.scale.set(t.s * 0.92, t.s, t.s * 0.92);
-    dummy.updateMatrix();
-    treeMesh.setMatrixAt(i, dummy.matrix);
-    treeMesh.setColorAt(i, tint.setRGB(0.72 + t.hue * 0.2, 0.82 + t.hue * 0.1, 0.62));
-  });
-  treeMesh.instanceMatrix.needsUpdate = true;
-  if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
-  treeMesh.computeBoundingSphere();
-  scene.add(treeMesh);
+  const trees = createTreeSystem(scene, forest, pine, pineMat, sessionEdits.trees);
 
   const cloudTex = softTex();
   const cloudMat = new THREE.MeshBasicMaterial({
@@ -1479,22 +1479,37 @@ export async function createFlyover(
   let smoothF = 0;
   let smoothS = 0;
   let devMode = false;
-  let devTool: "select" | "add" = "select";
-  let draggingBuilding = false;
+  let devLayer: DevLayer = "buildings";
+  let devTool: DevTool = "select";
+  let devTreeKind: DevTreeKind = "pine";
+  let draggingEdit = false;
   let dragPointerId: number | null = null;
+  let dragMoved = false;
+  let dragUndoPushed = false;
   const undoStack: BuildingEditsDoc[] = [];
   const ndc = new THREE.Vector2();
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const hitPoint = new THREE.Vector3();
 
+  function composeEdits(): BuildingEditsDoc {
+    const b = buildings.toEdits();
+    return { ...b, trees: trees.toEdits() };
+  }
+
+  function applySessionEdits(doc: BuildingEditsDoc): void {
+    buildings.setFromEdits(doc);
+    trees.setFromEdits(doc.trees);
+  }
+
   function pushUndo(): void {
     undoStack.push(cloneBuildingEdits(sessionEdits));
-    if (undoStack.length > 30) undoStack.shift();
+    // Keep undo shallow — full edit docs, not per-frame geometry copies.
+    if (undoStack.length > 12) undoStack.shift();
   }
 
   function persistSession(): void {
-    sessionEdits = buildings.toEdits();
+    sessionEdits = composeEdits();
     saveLocalBuildingEdits(sessionEdits);
     hooks.onDevSelection?.();
   }
@@ -1724,8 +1739,9 @@ export async function createFlyover(
     looking.clear();
     halt();
     devMode = true;
+    devLayer = "buildings";
     devTool = "select";
-    draggingBuilding = false;
+    draggingEdit = false;
     dragPointerId = null;
     const view = idyparkDevView();
     placeAt(
@@ -1751,9 +1767,10 @@ export async function createFlyover(
   function exitDevMode(): void {
     if (!devMode) return;
     devMode = false;
-    draggingBuilding = false;
+    draggingEdit = false;
     dragPointerId = null;
     buildings.clearSelection();
+    trees.clearSelection();
     // Leave a usable flight pitch instead of the overhead stare.
     pitch = clamp(-0.22, -LIM, LIM);
     zoom = 1;
@@ -1801,27 +1818,51 @@ export async function createFlyover(
       if (!hit) return;
       if (devTool === "add") {
         pushUndo();
-        const slot = buildings.addAt(hit.x, hit.z);
-        if (slot >= 0) {
-          persistSession();
-          notifySelection();
+        if (devLayer === "buildings") {
+          const slot = buildings.addAt(hit.x, hit.z);
+          if (slot < 0) {
+            undoStack.pop();
+            return;
+          }
         } else {
-          undoStack.pop();
+          const id = trees.addAt(hit.x, hit.z, devTreeKind);
+          if (!id) {
+            undoStack.pop();
+            return;
+          }
         }
+        persistSession();
+        notifySelection();
         return;
       }
-      const slot = buildings.pickAt(hit.x, hit.z);
-      if (slot >= 0) {
-        buildings.selectSlot(slot);
-        pushUndo();
-        draggingBuilding = true;
-        dragPointerId = e.pointerId;
-        canvas.setPointerCapture(e.pointerId);
-        notifySelection();
+      if (devLayer === "buildings") {
+        trees.clearSelection();
+        const slot = buildings.pickAt(hit.x, hit.z);
+        if (slot >= 0) {
+          buildings.selectSlot(slot);
+          draggingEdit = true;
+          dragMoved = false;
+          dragUndoPushed = false;
+          dragPointerId = e.pointerId;
+          canvas.setPointerCapture(e.pointerId);
+        } else {
+          buildings.clearSelection();
+        }
       } else {
         buildings.clearSelection();
-        notifySelection();
+        const id = trees.pickAt(hit.x, hit.z);
+        if (id) {
+          trees.selectId(id);
+          draggingEdit = true;
+          dragMoved = false;
+          dragUndoPushed = false;
+          dragPointerId = e.pointerId;
+          canvas.setPointerCapture(e.pointerId);
+        } else {
+          trees.clearSelection();
+        }
       }
+      notifySelection();
       return;
     }
     looking.add(e.pointerId);
@@ -1832,10 +1873,17 @@ export async function createFlyover(
   };
   const onPointerMove = (e: PointerEvent) => {
     if (devMode) {
-      if (!draggingBuilding || dragPointerId !== e.pointerId) return;
+      if (!draggingEdit || dragPointerId !== e.pointerId) return;
       const hit = groundAtClient(e.clientX, e.clientY);
       if (!hit) return;
-      buildings.moveSelected(hit.x, hit.z);
+      if (!dragUndoPushed) {
+        pushUndo();
+        dragUndoPushed = true;
+      }
+      dragMoved = true;
+      // Proxy-only update — no full InstancedMesh buffer upload while dragging.
+      if (devLayer === "buildings") buildings.moveSelected(hit.x, hit.z);
+      else trees.moveSelected(hit.x, hit.z);
       return;
     }
     if (pinching) return;
@@ -1846,9 +1894,17 @@ export async function createFlyover(
   };
   const onPointerUp = (e: PointerEvent) => {
     if (devMode && dragPointerId === e.pointerId) {
-      draggingBuilding = false;
+      draggingEdit = false;
       dragPointerId = null;
-      persistSession();
+      if (dragMoved) {
+        if (devLayer === "buildings") buildings.commitSelected();
+        else trees.commitSelected();
+        persistSession();
+      } else if (dragUndoPushed) {
+        undoStack.pop();
+      }
+      dragMoved = false;
+      dragUndoPushed = false;
       notifySelection();
       try {
         canvas.releasePointerCapture(e.pointerId);
@@ -1940,6 +1996,11 @@ export async function createFlyover(
   const ro = new ResizeObserver(resize);
   ro.observe(canvas);
 
+  window.__flyMem = {
+    buildingInstanceBytes: buildings.instanceBufferBytes + trees.instanceBufferBytes,
+    undoDepth: () => undoStack.length,
+    selected: () => buildings.getSelected()?.slot ?? -1,
+  };
   if (import.meta.env.DEV) {
     window.__controlsTest = {
       getYaw: () => yaw,
@@ -2145,6 +2206,9 @@ export async function createFlyover(
       window.removeEventListener("touchcancel", onTouchEnd);
       canvas.removeEventListener("contextmenu", onContext);
       buildings.dispose();
+      trees.dispose();
+      pine.dispose();
+      pineMat.dispose();
       audio.dispose();
       satTex.dispose();
       rockTex.dispose();
@@ -2161,6 +2225,7 @@ export async function createFlyover(
       });
       renderer.dispose();
       if (import.meta.env.DEV && window.__controlsTest) delete window.__controlsTest;
+      delete window.__flyMem;
     },
     engage,
     next,
@@ -2174,33 +2239,70 @@ export async function createFlyover(
     enterDevMode,
     exitDevMode,
     isDevMode: () => devMode,
+    setDevLayer(layer) {
+      if (devLayer === layer) return;
+      buildings.clearSelection();
+      trees.clearSelection();
+      devLayer = layer;
+      notifySelection();
+    },
+    getDevLayer: () => devLayer,
     setDevTool(tool) {
       devTool = tool;
     },
     getDevTool: () => devTool,
+    setDevTreeKind(kind) {
+      devTreeKind = kind;
+      const t = trees.getSelected();
+      if (t && t.kind !== kind) {
+        pushUndo();
+        trees.setSelectedKind(kind);
+        persistSession();
+      }
+      notifySelection();
+    },
+    getDevTreeKind: () => devTreeKind,
     rotateSelected(deltaRad) {
-      if (!buildings.getSelected()) return;
-      pushUndo();
-      buildings.rotateSelected(deltaRad);
+      if (devLayer === "buildings") {
+        if (!buildings.getSelected()) return;
+        pushUndo();
+        buildings.rotateSelected(deltaRad);
+      } else {
+        if (!trees.getSelected()) return;
+        pushUndo();
+        trees.rotateSelected(deltaRad);
+      }
       persistSession();
     },
     resizeSelected(dw, dd, dh) {
-      if (!buildings.getSelected()) return;
-      pushUndo();
-      buildings.resizeSelected(dw, dd, dh);
+      if (devLayer === "buildings") {
+        if (!buildings.getSelected()) return;
+        pushUndo();
+        buildings.resizeSelected(dw, dd, dh);
+      } else {
+        if (!trees.getSelected()) return;
+        pushUndo();
+        trees.resizeSelected(dh !== 0 ? dh : dw);
+      }
       persistSession();
     },
     deleteSelected() {
-      if (!buildings.getSelected()) return;
-      pushUndo();
-      buildings.deleteSelected();
+      if (devLayer === "buildings") {
+        if (!buildings.getSelected()) return;
+        pushUndo();
+        buildings.deleteSelected();
+      } else {
+        if (!trees.getSelected()) return;
+        pushUndo();
+        trees.deleteSelected();
+      }
       persistSession();
     },
     undoDevEdit() {
       const prev = undoStack.pop();
       if (!prev) return;
       sessionEdits = prev;
-      buildings.setFromEdits(sessionEdits);
+      applySessionEdits(sessionEdits);
       saveLocalBuildingEdits(sessionEdits);
       notifySelection();
     },
@@ -2208,23 +2310,34 @@ export async function createFlyover(
       pushUndo();
       clearLocalBuildingEdits();
       sessionEdits = cloneBuildingEdits(bundledEdits);
-      buildings.setFromEdits(sessionEdits);
+      applySessionEdits(sessionEdits);
       buildings.clearSelection();
+      trees.clearSelection();
       notifySelection();
     },
     exportBuildingEdits() {
-      return exportBuildingEditsJson(buildings.toEdits());
+      return exportBuildingEditsJson(composeEdits());
     },
     getSelectedBuilding() {
       const b = buildings.getSelected();
       if (!b) return null;
       return { slot: b.slot, x: b.x, z: b.z, w: b.w, d: b.d, angle: b.angle, h: b.h };
     },
+    getSelectedTree() {
+      const t = trees.getSelected();
+      if (!t) return null;
+      return { id: t.id, x: t.x, z: t.z, s: t.s, kind: t.kind };
+    },
   };
 }
 
 declare global {
   interface Window {
+    __flyMem?: {
+      buildingInstanceBytes: number;
+      undoDepth: () => number;
+      selected: () => number;
+    };
     __flyReady?: boolean;
     __controlsTest?: {
       getYaw: () => number;

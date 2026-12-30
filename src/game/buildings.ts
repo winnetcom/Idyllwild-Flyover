@@ -184,12 +184,17 @@ export type BuildingSystem = {
   baseCount: number;
   live: LiveBuilding[];
   selectedSlot: number;
+  /** Approximate GPU instance-matrix bytes for the building meshes. */
+  instanceBufferBytes: number;
   setFromEdits: (edits: BuildingEditsDoc) => void;
   toEdits: () => BuildingEditsDoc;
   selectSlot: (slot: number) => void;
   clearSelection: () => void;
   pickAt: (worldX: number, worldZ: number) => number;
+  /** Drag path: updates CPU pose + proxy mesh only (no full instance upload). */
   moveSelected: (x: number, z: number) => void;
+  /** Commit proxy back into the instanced buffers (one upload). */
+  commitSelected: () => void;
   rotateSelected: (deltaRad: number) => void;
   resizeSelected: (dw: number, dd: number, dh: number) => void;
   setSelectedSize: (w: number, d: number, h: number) => void;
@@ -201,9 +206,78 @@ export type BuildingSystem = {
   dispose: () => void;
 };
 
+type PoseParts = {
+  floor: number;
+  plinthH: number;
+  roofH: number;
+  acrossSpan: number;
+  alongSpan: number;
+  roofYaw: number;
+  roofY: number;
+  wallColor: number;
+  roofColor: number;
+  chim: { x: number; y: number; z: number; h: number } | null;
+};
+
+function poseParts(b: LiveBuilding, seed: number): PoseParts {
+  const c = Math.cos(b.angle);
+  const s = Math.sin(b.angle);
+  const h = buildingHash(seed, b.x, b.z);
+  const floor = terrainHeight(b.x, b.z) + 0.15;
+  let cornerMin = floor;
+  for (const [lx, lz] of [
+    [-b.w * 0.5, -b.d * 0.5],
+    [b.w * 0.5, -b.d * 0.5],
+    [-b.w * 0.5, b.d * 0.5],
+    [b.w * 0.5, b.d * 0.5],
+  ] as const) {
+    const wx = b.x + lx * c - lz * s;
+    const wz = b.z + lx * s + lz * c;
+    cornerMin = Math.min(cornerMin, terrainHeight(wx, wz));
+  }
+  const plinthH = clamp(floor - cornerMin + 0.55, 0.9, 8);
+  const ridgeAlongW = b.w >= b.d;
+  const across = ridgeAlongW ? b.d : b.w;
+  const along = ridgeAlongW ? b.w : b.d;
+  const large = Math.min(b.w, b.d) > 20;
+  const pitch = large ? 0.2 : 0.55;
+  const roofH = clamp((across * 0.5 + EAVES) * pitch, large ? 0.7 : 1.35, large ? 2.0 : 4.2);
+  const acrossSpan = across + EAVES * 2;
+  const alongSpan = along + EAVES * 2;
+  const roofYaw = b.angle + (ridgeAlongW ? Math.PI / 2 : 0);
+  const roofY = floor + b.h;
+  const residential = b.w <= 22 && b.d <= 22 && h % 100 < 45;
+  let chim: PoseParts["chim"] = null;
+  if (residential) {
+    const side = (h >>> 5) & 1 ? 1 : -1;
+    const alongT = (((h >>> 7) % 100) / 100 - 0.5) * along * 0.45;
+    const acrossT = side * across * 0.12;
+    const localX = ridgeAlongW ? alongT : acrossT;
+    const localZ = ridgeAlongW ? acrossT : alongT;
+    chim = {
+      x: b.x + localX * c - localZ * s,
+      y: roofY + roofH * 0.28,
+      z: b.z + localX * s + localZ * c,
+      h: 2.2 + ((h >>> 9) % 5) * 0.2,
+    };
+  }
+  return {
+    floor,
+    plinthH,
+    roofH,
+    acrossSpan,
+    alongSpan,
+    roofYaw,
+    roofY,
+    wallColor: WALL_COLORS[h % WALL_COLORS.length]!,
+    roofColor: ROOF_COLORS[(h >>> 3) % ROOF_COLORS.length]!,
+    chim,
+  };
+}
+
 /** Real OSM cabin / village footprints seated on mountain terrain, editable in Dev mode. */
 export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingEditsDoc): BuildingSystem {
-  const base = BUILDINGS.map((b) => ({ ...b }));
+  const base = BUILDINGS;
   const baseCount = base.length;
   const capacity = baseCount + MAX_ADDED_BUILDINGS;
 
@@ -233,28 +307,47 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   const fasciaMat = new THREE.MeshLambertMaterial({ color: 0x1a1510 });
   const chimneyMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xb0a898 });
 
+  // Sparse chimneys — same policy as main (not one slot per building).
+  const chimneyOf = new Int32Array(capacity).fill(-1);
+  let chimneyN = 0;
+  for (let i = 0; i < baseCount; i++) {
+    const b = base[i]!;
+    const h = buildingHash(i, b.x, b.z);
+    if (b.w <= 22 && b.d <= 22 && h % 100 < 45) {
+      chimneyOf[i] = chimneyN++;
+    }
+  }
+  // A few slots for added cabins that earn a chimney.
+  const chimneyCap = chimneyN + MAX_ADDED_BUILDINGS;
+  const freeChimneys: number[] = [];
+  for (let i = chimneyN; i < chimneyCap; i++) freeChimneys.push(i);
+
   const walls = new THREE.InstancedMesh(wallGeo, wallMat, capacity);
   const plinths = new THREE.InstancedMesh(plinthGeo, plinthMat, capacity);
   const roofs = new THREE.InstancedMesh(roofGeo, roofMat, capacity);
   const ridges = new THREE.InstancedMesh(fasciaGeo, fasciaMat, capacity);
   const eavesL = new THREE.InstancedMesh(fasciaGeo, fasciaMat, capacity);
   const eavesR = new THREE.InstancedMesh(fasciaGeo, fasciaMat, capacity);
-  const chimneys = new THREE.InstancedMesh(chimneyGeo, chimneyMat, capacity);
+  const chimneys = new THREE.InstancedMesh(chimneyGeo, chimneyMat, Math.max(1, chimneyCap));
 
-  walls.count = capacity;
-  plinths.count = capacity;
-  roofs.count = capacity;
-  ridges.count = capacity;
-  eavesL.count = capacity;
-  eavesR.count = capacity;
-  chimneys.count = capacity;
+  // Draw only the base range (+ active adds bump this). Avoids submitting empty add slots.
+  let drawCount = baseCount;
+  walls.count = drawCount;
+  plinths.count = drawCount;
+  roofs.count = drawCount;
+  ridges.count = drawCount;
+  eavesL.count = drawCount;
+  eavesR.count = drawCount;
+  chimneys.count = Math.max(1, chimneyN);
 
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   const zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
+  // Selection highlight + lightweight proxy so drags do not re-upload all instance buffers.
+  const highlightGeo = new THREE.BoxGeometry(1, 1, 1);
   const highlight = new THREE.Mesh(
-    new THREE.BoxGeometry(1, 1, 1),
+    highlightGeo,
     new THREE.MeshBasicMaterial({
       color: 0xffd24a,
       transparent: true,
@@ -266,15 +359,49 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   highlight.frustumCulled = false;
   highlight.renderOrder = 3;
   const highlightEdge = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+    new THREE.EdgesGeometry(highlightGeo),
     new THREE.LineBasicMaterial({ color: 0xfff1a8 }),
   );
   highlightEdge.frustumCulled = false;
   highlight.add(highlightEdge);
 
+  const proxy = new THREE.Group();
+  proxy.visible = false;
+  proxy.frustumCulled = false;
+  const proxyWall = new THREE.Mesh(wallGeo, wallMat.clone());
+  const proxyPlinth = new THREE.Mesh(plinthGeo, plinthMat.clone());
+  const proxyRoof = new THREE.Mesh(roofGeo, roofMat.clone());
+  const proxyRidge = new THREE.Mesh(fasciaGeo, fasciaMat);
+  const proxyEaveL = new THREE.Mesh(fasciaGeo, fasciaMat);
+  const proxyEaveR = new THREE.Mesh(fasciaGeo, fasciaMat);
+  const proxyChimney = new THREE.Mesh(chimneyGeo, chimneyMat);
+  proxyChimney.visible = false;
+  proxy.add(proxyPlinth, proxyWall, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney);
+
   let live: LiveBuilding[] = [];
   let selectedSlot = -1;
+  /** When true, the selected slot is hidden in instances and shown via proxy. */
+  let proxyActive = false;
   const bySlot = new Map<number, LiveBuilding>();
+
+  const instanceBufferBytes =
+    capacity * 64 * 6 + // walls/plinths/roofs/ridges/eavesL/eavesR
+    Math.max(1, chimneyCap) * 64 +
+    capacity * 12 * 2; // wall + roof instance colors
+
+  function refreshDrawCount(): void {
+    let maxSlot = baseCount - 1;
+    for (const b of live) {
+      if (b.baseIndex < 0 && b.active) maxSlot = Math.max(maxSlot, b.slot);
+    }
+    drawCount = Math.max(baseCount, maxSlot + 1);
+    walls.count = drawCount;
+    plinths.count = drawCount;
+    roofs.count = drawCount;
+    ridges.count = drawCount;
+    eavesL.count = drawCount;
+    eavesR.count = drawCount;
+  }
 
   function hideSlot(slot: number): void {
     walls.setMatrixAt(slot, zero);
@@ -283,103 +410,85 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     ridges.setMatrixAt(slot, zero);
     eavesL.setMatrixAt(slot, zero);
     eavesR.setMatrixAt(slot, zero);
-    chimneys.setMatrixAt(slot, zero);
+    const ci = chimneyOf[slot]!;
+    if (ci >= 0) chimneys.setMatrixAt(ci, zero);
+  }
+
+  function ensureChimneySlot(slot: number, wants: boolean): number {
+    let ci = chimneyOf[slot]!;
+    if (wants) {
+      if (ci < 0) {
+        ci = freeChimneys.pop() ?? -1;
+        chimneyOf[slot] = ci;
+        if (ci >= 0) chimneys.count = Math.max(chimneys.count, ci + 1);
+      }
+      return ci;
+    }
+    if (ci >= 0) {
+      chimneys.setMatrixAt(ci, zero);
+      freeChimneys.push(ci);
+      chimneyOf[slot] = -1;
+    }
+    return -1;
   }
 
   function writeSlot(b: LiveBuilding): void {
     const slot = b.slot;
-    if (!b.active) {
+    if (!b.active || (proxyActive && slot === selectedSlot)) {
       hideSlot(slot);
       return;
     }
-    const seed = b.baseIndex >= 0 ? b.baseIndex : baseCount + slot;
-    const c = Math.cos(b.angle);
-    const s = Math.sin(b.angle);
-    const h = buildingHash(seed, b.x, b.z);
-    const floor = terrainHeight(b.x, b.z) + 0.15;
-    let cornerMin = floor;
-    for (const [lx, lz] of [
-      [-b.w * 0.5, -b.d * 0.5],
-      [b.w * 0.5, -b.d * 0.5],
-      [-b.w * 0.5, b.d * 0.5],
-      [b.w * 0.5, b.d * 0.5],
-    ] as const) {
-      const wx = b.x + lx * c - lz * s;
-      const wz = b.z + lx * s + lz * c;
-      cornerMin = Math.min(cornerMin, terrainHeight(wx, wz));
-    }
-    const plinthH = clamp(floor - cornerMin + 0.55, 0.9, 8);
+    const seed = b.baseIndex >= 0 ? b.baseIndex : baseCount + (slot - baseCount);
+    const p = poseParts(b, seed);
 
-    dummy.position.set(b.x, floor, b.z);
+    dummy.position.set(b.x, p.floor, b.z);
     dummy.rotation.set(0, b.angle, 0);
     dummy.scale.set(b.w, b.h, b.d);
     dummy.updateMatrix();
     walls.setMatrixAt(slot, dummy.matrix);
-    tint.setHex(WALL_COLORS[h % WALL_COLORS.length]!);
+    tint.setHex(p.wallColor);
     walls.setColorAt(slot, tint);
 
-    dummy.position.set(b.x, floor - plinthH, b.z);
+    dummy.position.set(b.x, p.floor - p.plinthH, b.z);
     dummy.rotation.set(0, b.angle, 0);
-    dummy.scale.set(b.w + 1.1, plinthH, b.d + 1.1);
+    dummy.scale.set(b.w + 1.1, p.plinthH, b.d + 1.1);
     dummy.updateMatrix();
     plinths.setMatrixAt(slot, dummy.matrix);
 
-    const ridgeAlongW = b.w >= b.d;
-    const across = ridgeAlongW ? b.d : b.w;
-    const along = ridgeAlongW ? b.w : b.d;
-    const large = Math.min(b.w, b.d) > 20;
-    const pitch = large ? 0.2 : 0.55;
-    const roofH = clamp((across * 0.5 + EAVES) * pitch, large ? 0.7 : 1.35, large ? 2.0 : 4.2);
-    const acrossSpan = across + EAVES * 2;
-    const alongSpan = along + EAVES * 2;
-    const roofYaw = b.angle + (ridgeAlongW ? Math.PI / 2 : 0);
-    const roofY = floor + b.h;
-
-    dummy.position.set(b.x, roofY, b.z);
-    dummy.rotation.set(0, roofYaw, 0);
-    dummy.scale.set(acrossSpan, roofH, alongSpan);
+    dummy.position.set(b.x, p.roofY, b.z);
+    dummy.rotation.set(0, p.roofYaw, 0);
+    dummy.scale.set(p.acrossSpan, p.roofH, p.alongSpan);
     dummy.updateMatrix();
     roofs.setMatrixAt(slot, dummy.matrix);
-    tint.setHex(ROOF_COLORS[(h >>> 3) % ROOF_COLORS.length]!);
+    tint.setHex(p.roofColor);
     roofs.setColorAt(slot, tint);
 
-    dummy.position.set(b.x, roofY + roofH - 0.04, b.z);
-    dummy.rotation.set(0, roofYaw, 0);
-    dummy.scale.set(0.14, 0.12, alongSpan + 0.08);
+    dummy.position.set(b.x, p.roofY + p.roofH - 0.04, b.z);
+    dummy.rotation.set(0, p.roofYaw, 0);
+    dummy.scale.set(0.14, 0.12, p.alongSpan + 0.08);
     dummy.updateMatrix();
     ridges.setMatrixAt(slot, dummy.matrix);
 
     const eaveLift = 0.08;
-    const eaveOff = acrossSpan * 0.5;
-    const eaveX = Math.cos(roofYaw) * eaveOff;
-    const eaveZ = -Math.sin(roofYaw) * eaveOff;
-    dummy.position.set(b.x - eaveX, roofY - eaveLift, b.z - eaveZ);
-    dummy.rotation.set(0, roofYaw, 0);
-    dummy.scale.set(0.12, 0.14, alongSpan + 0.06);
+    const eaveOff = p.acrossSpan * 0.5;
+    const eaveX = Math.cos(p.roofYaw) * eaveOff;
+    const eaveZ = -Math.sin(p.roofYaw) * eaveOff;
+    dummy.position.set(b.x - eaveX, p.roofY - eaveLift, b.z - eaveZ);
+    dummy.rotation.set(0, p.roofYaw, 0);
+    dummy.scale.set(0.12, 0.14, p.alongSpan + 0.06);
     dummy.updateMatrix();
     eavesL.setMatrixAt(slot, dummy.matrix);
-    dummy.position.set(b.x + eaveX, roofY - eaveLift, b.z + eaveZ);
+    dummy.position.set(b.x + eaveX, p.roofY - eaveLift, b.z + eaveZ);
     dummy.updateMatrix();
     eavesR.setMatrixAt(slot, dummy.matrix);
 
-    const residential = b.w <= 22 && b.d <= 22 && h % 100 < 45;
-    if (residential) {
-      const side = (h >>> 5) & 1 ? 1 : -1;
-      const alongT = (((h >>> 7) % 100) / 100 - 0.5) * along * 0.45;
-      const acrossT = side * across * 0.12;
-      const localX = ridgeAlongW ? alongT : acrossT;
-      const localZ = ridgeAlongW ? acrossT : alongT;
-      const wx = b.x + localX * c - localZ * s;
-      const wz = b.z + localX * s + localZ * c;
-      const chimH = 2.2 + ((h >>> 9) % 5) * 0.2;
-      const chimBase = roofY + roofH * 0.28;
-      dummy.position.set(wx, chimBase, wz);
+    const ci = ensureChimneySlot(slot, Boolean(p.chim));
+    if (ci >= 0 && p.chim) {
+      dummy.position.set(p.chim.x, p.chim.y, p.chim.z);
       dummy.rotation.set(0, b.angle, 0);
-      dummy.scale.set(0.7, chimH, 0.85);
+      dummy.scale.set(0.7, p.chim.h, 0.85);
       dummy.updateMatrix();
-      chimneys.setMatrixAt(slot, dummy.matrix);
-    } else {
-      chimneys.setMatrixAt(slot, zero);
+      chimneys.setMatrixAt(ci, dummy.matrix);
     }
   }
 
@@ -395,41 +504,112 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
   }
 
-  function updateHighlight(): void {
-    const b = bySlot.get(selectedSlot);
-    if (!b || !b.active) {
-      highlight.visible = false;
-      return;
+  function layoutProxy(b: LiveBuilding): void {
+    const seed = b.baseIndex >= 0 ? b.baseIndex : baseCount + (b.slot - baseCount);
+    const p = poseParts(b, seed);
+    proxyWall.position.set(b.x, p.floor, b.z);
+    proxyWall.rotation.set(0, b.angle, 0);
+    proxyWall.scale.set(b.w, b.h, b.d);
+    (proxyWall.material as THREE.MeshLambertMaterial).color.setHex(p.wallColor);
+
+    proxyPlinth.position.set(b.x, p.floor - p.plinthH, b.z);
+    proxyPlinth.rotation.set(0, b.angle, 0);
+    proxyPlinth.scale.set(b.w + 1.1, p.plinthH, b.d + 1.1);
+
+    proxyRoof.position.set(b.x, p.roofY, b.z);
+    proxyRoof.rotation.set(0, p.roofYaw, 0);
+    proxyRoof.scale.set(p.acrossSpan, p.roofH, p.alongSpan);
+    (proxyRoof.material as THREE.MeshLambertMaterial).color.setHex(p.roofColor);
+
+    proxyRidge.position.set(b.x, p.roofY + p.roofH - 0.04, b.z);
+    proxyRidge.rotation.set(0, p.roofYaw, 0);
+    proxyRidge.scale.set(0.14, 0.12, p.alongSpan + 0.08);
+
+    const eaveLift = 0.08;
+    const eaveOff = p.acrossSpan * 0.5;
+    const eaveX = Math.cos(p.roofYaw) * eaveOff;
+    const eaveZ = -Math.sin(p.roofYaw) * eaveOff;
+    proxyEaveL.position.set(b.x - eaveX, p.roofY - eaveLift, b.z - eaveZ);
+    proxyEaveL.rotation.set(0, p.roofYaw, 0);
+    proxyEaveL.scale.set(0.12, 0.14, p.alongSpan + 0.06);
+    proxyEaveR.position.set(b.x + eaveX, p.roofY - eaveLift, b.z + eaveZ);
+    proxyEaveR.rotation.set(0, p.roofYaw, 0);
+    proxyEaveR.scale.set(0.12, 0.14, p.alongSpan + 0.06);
+
+    if (p.chim) {
+      proxyChimney.visible = true;
+      proxyChimney.position.set(p.chim.x, p.chim.y, p.chim.z);
+      proxyChimney.rotation.set(0, b.angle, 0);
+      proxyChimney.scale.set(0.7, p.chim.h, 0.85);
+    } else {
+      proxyChimney.visible = false;
     }
-    const floor = terrainHeight(b.x, b.z) + 0.15;
+
     highlight.visible = true;
-    highlight.position.set(b.x, floor + b.h * 0.5, b.z);
+    highlight.position.set(b.x, p.floor + b.h * 0.5, b.z);
     highlight.rotation.set(0, b.angle, 0);
     highlight.scale.set(b.w + 1.2, b.h + 1.4, b.d + 1.2);
   }
 
+  function showProxy(b: LiveBuilding): void {
+    proxyActive = true;
+    proxy.visible = true;
+    hideSlot(b.slot);
+    markMatrices();
+    layoutProxy(b);
+  }
+
+  function hideProxy(): void {
+    proxy.visible = false;
+    proxyActive = false;
+    highlight.visible = false;
+  }
+
+  function updateHighlight(): void {
+    const b = bySlot.get(selectedSlot);
+    if (!b || !b.active) {
+      hideProxy();
+      return;
+    }
+    if (!proxyActive) showProxy(b);
+    else layoutProxy(b);
+  }
+
   function syncSlot(slot: number): void {
     const b = bySlot.get(slot);
-    if (!b) {
-      hideSlot(slot);
-    } else {
-      writeSlot(b);
-    }
+    if (!b) hideSlot(slot);
+    else writeSlot(b);
     markMatrices();
-    if (slot === selectedSlot) updateHighlight();
+    if (slot === selectedSlot && b?.active) layoutProxy(b);
   }
 
   function syncAll(): void {
     for (let i = 0; i < capacity; i++) hideSlot(i);
+    for (let i = 0; i < chimneyCap; i++) chimneys.setMatrixAt(i, zero);
+    refreshDrawCount();
     for (const b of live) writeSlot(b);
     markMatrices();
     walls.computeBoundingSphere();
     plinths.computeBoundingSphere();
     roofs.computeBoundingSphere();
-    updateHighlight();
+    if (selectedSlot >= 0 && bySlot.get(selectedSlot)?.active) {
+      const b = bySlot.get(selectedSlot)!;
+      showProxy(b);
+    } else {
+      hideProxy();
+    }
   }
 
   function setFromEdits(edits: BuildingEditsDoc): void {
+    // Reclaim added-building chimney slots before rebuilding.
+    for (let i = baseCount; i < capacity; i++) {
+      const ci = chimneyOf[i]!;
+      if (ci >= 0) {
+        freeChimneys.push(ci);
+        chimneyOf[i] = -1;
+      }
+    }
+    chimneys.count = Math.max(1, chimneyN);
     live = buildLiveBuildings(base, edits, MAX_ADDED_BUILDINGS);
     bySlot.clear();
     for (const b of live) bySlot.set(b.slot, b);
@@ -442,13 +622,28 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   }
 
   function selectSlot(slot: number): void {
+    if (selectedSlot >= 0 && selectedSlot !== slot) {
+      const prev = bySlot.get(selectedSlot);
+      hideProxy();
+      if (prev?.active) {
+        writeSlot(prev);
+        markMatrices();
+      }
+    }
     selectedSlot = bySlot.get(slot)?.active ? slot : -1;
     updateHighlight();
   }
 
   function clearSelection(): void {
+    if (selectedSlot >= 0) {
+      const prev = bySlot.get(selectedSlot);
+      hideProxy();
+      if (prev?.active) {
+        writeSlot(prev);
+        markMatrices();
+      }
+    }
     selectedSlot = -1;
-    updateHighlight();
   }
 
   function getSelected(): LiveBuilding | null {
@@ -484,14 +679,23 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     if (!b) return;
     b.x = x;
     b.z = z;
-    syncSlot(b.slot);
+    if (!proxyActive) showProxy(b);
+    else layoutProxy(b);
+  }
+
+  function commitSelected(): void {
+    const b = getSelected();
+    if (!b) return;
+    // Keep proxy for selection highlight; instance stays hidden while selected.
+    layoutProxy(b);
   }
 
   function rotateSelected(deltaRad: number): void {
     const b = getSelected();
     if (!b) return;
     b.angle += deltaRad;
-    syncSlot(b.slot);
+    if (!proxyActive) showProxy(b);
+    else layoutProxy(b);
   }
 
   function resizeSelected(dw: number, dd: number, dh: number): void {
@@ -500,7 +704,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     b.w = clamp(b.w + dw, 3, 80);
     b.d = clamp(b.d + dd, 3, 80);
     b.h = clamp(b.h + dh, 2, 24);
-    syncSlot(b.slot);
+    if (!proxyActive) showProxy(b);
+    else layoutProxy(b);
   }
 
   function setSelectedSize(w: number, d: number, h: number): void {
@@ -509,7 +714,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     b.w = clamp(w, 3, 80);
     b.d = clamp(d, 3, 80);
     b.h = clamp(h, 2, 24);
-    syncSlot(b.slot);
+    if (!proxyActive) showProxy(b);
+    else layoutProxy(b);
   }
 
   function addAt(x: number, z: number): number {
@@ -525,6 +731,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
       }
     }
     if (slot < 0) return -1;
+    if (selectedSlot >= 0) clearSelection();
     const pose: LiveBuilding = {
       x,
       z,
@@ -537,14 +744,14 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
       active: true,
     };
     const prev = bySlot.get(slot);
-    if (prev) {
-      Object.assign(prev, pose);
-    } else {
+    if (prev) Object.assign(prev, pose);
+    else {
       live.push(pose);
       bySlot.set(slot, pose);
     }
+    refreshDrawCount();
     selectedSlot = slot;
-    syncSlot(slot);
+    showProxy(pose);
     return slot;
   }
 
@@ -552,25 +759,29 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     const b = getSelected();
     if (!b) return false;
     b.active = false;
+    hideProxy();
+    ensureChimneySlot(b.slot, false);
     selectedSlot = -1;
-    syncSlot(b.slot);
-    updateHighlight();
+    hideSlot(b.slot);
+    markMatrices();
     return true;
   }
 
-  // Hide unused capacity initially, then load edits.
   for (let i = 0; i < capacity; i++) hideSlot(i);
+  for (let i = 0; i < chimneyCap; i++) chimneys.setMatrixAt(i, zero);
   setFromEdits(initialEdits);
 
   for (const mesh of [walls, plinths, roofs, ridges, eavesL, eavesR, chimneys]) {
     mesh.frustumCulled = false;
     scene.add(mesh);
   }
+  scene.add(proxy);
   scene.add(highlight);
 
   return {
     capacity,
     baseCount,
+    instanceBufferBytes,
     get live() {
       return live;
     },
@@ -583,6 +794,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     clearSelection,
     pickAt,
     moveSelected,
+    commitSelected,
     rotateSelected,
     resizeSelected,
     setSelectedSize,
@@ -592,14 +804,18 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     syncAll,
     getSelected,
     dispose() {
-      scene.remove(highlight, walls, plinths, roofs, ridges, eavesL, eavesR, chimneys);
-      for (const g of [wallGeo, plinthGeo, roofGeo, fasciaGeo, chimneyGeo]) g.dispose();
+      scene.remove(highlight, proxy, walls, plinths, roofs, ridges, eavesL, eavesR, chimneys);
+      for (const g of [wallGeo, plinthGeo, roofGeo, fasciaGeo, chimneyGeo, highlightGeo]) g.dispose();
+      highlightEdge.geometry.dispose();
+      (highlightEdge.material as THREE.Material).dispose();
       for (const m of [wallMat, plinthMat, roofMat, fasciaMat, chimneyMat]) m.dispose();
+      (proxyWall.material as THREE.Material).dispose();
+      (proxyPlinth.material as THREE.Material).dispose();
+      (proxyRoof.material as THREE.Material).dispose();
       wallTex.dispose();
       roofTex.dispose();
       plinthTex.dispose();
       (highlight.material as THREE.Material).dispose();
-      highlight.geometry.dispose();
     },
   };
 }

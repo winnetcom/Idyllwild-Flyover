@@ -1,4 +1,12 @@
 import type { BuildingFootprint } from "@/game/terrain";
+import {
+  cloneTreeEdits,
+  emptyTreeEdits,
+  mergeTreeEdits,
+  normalizeTreeEdits,
+  treeEditsAreEmpty,
+  type TreeEdits,
+} from "@/game/tree-edits";
 
 export const BUILDING_EDITS_KEY = "idyllwild-flyover-building-edits";
 export const BUILDING_EDITS_VERSION = 1 as const;
@@ -15,10 +23,12 @@ export type BuildingEditsDoc = {
   deleted: number[];
   /** Buildings appended after the base set. */
   added: BuildingPose[];
+  /** Forest + Idypark tree edits (optional in older files). */
+  trees: TreeEdits;
 };
 
 export function emptyBuildingEdits(): BuildingEditsDoc {
-  return { version: BUILDING_EDITS_VERSION, overrides: {}, deleted: [], added: [] };
+  return { version: BUILDING_EDITS_VERSION, overrides: {}, deleted: [], added: [], trees: emptyTreeEdits() };
 }
 
 function isPose(v: unknown): v is BuildingPose {
@@ -66,6 +76,7 @@ export function normalizeBuildingEdits(raw: unknown): BuildingEditsDoc {
       out.added.push({ ...row });
     }
   }
+  out.trees = normalizeTreeEdits(doc.trees);
   return out;
 }
 
@@ -87,6 +98,7 @@ export function mergeBuildingEdits(base: BuildingEditsDoc, over: BuildingEditsDo
     overrides,
     deleted: [...deleted].sort((a, b) => a - b),
     added: [...base.added.map((p) => ({ ...p })), ...over.added.map((p) => ({ ...p }))],
+    trees: mergeTreeEdits(base.trees, over.trees),
   };
 }
 
@@ -96,11 +108,17 @@ export function cloneBuildingEdits(doc: BuildingEditsDoc): BuildingEditsDoc {
     overrides: Object.fromEntries(Object.entries(doc.overrides).map(([k, v]) => [k, { ...v }])),
     deleted: [...doc.deleted],
     added: doc.added.map((p) => ({ ...p })),
+    trees: cloneTreeEdits(doc.trees),
   };
 }
 
 export function buildingEditsAreEmpty(doc: BuildingEditsDoc): boolean {
-  return doc.deleted.length === 0 && doc.added.length === 0 && Object.keys(doc.overrides).length === 0;
+  return (
+    doc.deleted.length === 0 &&
+    doc.added.length === 0 &&
+    Object.keys(doc.overrides).length === 0 &&
+    treeEditsAreEmpty(doc.trees)
+  );
 }
 
 export function loadLocalBuildingEdits(): BuildingEditsDoc {
@@ -186,8 +204,13 @@ export function buildLiveBuildings(
   return live;
 }
 
-export function liveToEdits(base: BuildingFootprint[], live: LiveBuilding[]): BuildingEditsDoc {
+export function liveToEdits(
+  base: BuildingFootprint[],
+  live: LiveBuilding[],
+  trees: TreeEdits = emptyTreeEdits(),
+): BuildingEditsDoc {
   const doc = emptyBuildingEdits();
+  doc.trees = cloneTreeEdits(trees);
   const byBase = new Map<number, LiveBuilding>();
   for (const b of live) {
     if (b.baseIndex >= 0) byBase.set(b.baseIndex, b);
