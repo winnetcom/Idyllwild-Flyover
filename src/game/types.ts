@@ -30,6 +30,16 @@ export type HudSnapshot = {
   engaged: boolean;
 };
 
+export type DevBuildingSnapshot = {
+  slot: number;
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  angle: number;
+  h: number;
+} | null;
+
 export type FlyoverApi = {
   dispose: () => void;
   engage: () => void;
@@ -41,6 +51,19 @@ export type FlyoverApi = {
   goTo: (id: string) => void;
   savePlace: (name: string) => void;
   removePlace: (id: string) => void;
+  /** Enter Dev mode and fly overhead of Idypark. */
+  enterDevMode: () => void;
+  exitDevMode: () => void;
+  isDevMode: () => boolean;
+  setDevTool: (tool: "select" | "add") => void;
+  getDevTool: () => "select" | "add";
+  rotateSelected: (deltaRad: number) => void;
+  resizeSelected: (dw: number, dd: number, dh: number) => void;
+  deleteSelected: () => void;
+  undoDevEdit: () => void;
+  resetBuildingEdits: () => void;
+  exportBuildingEdits: () => string;
+  getSelectedBuilding: () => DevBuildingSnapshot;
 };
 
 export function createTouch(): TouchState {

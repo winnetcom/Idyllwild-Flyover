@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createTouch, type FlyoverApi, type HudSnapshot } from "@/game/types";
+import { createTouch, type DevBuildingSnapshot, type FlyoverApi, type HudSnapshot } from "@/game/types";
 
 const INITIAL: HudSnapshot = {
   alt: 0,
@@ -42,6 +42,18 @@ export function FlyoverApp() {
   const [placesOpen, setPlacesOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [placeName, setPlaceName] = useState("");
+  const [devMode, setDevMode] = useState(false);
+  const [devTool, setDevTool] = useState<"select" | "add">("select");
+  const [selected, setSelected] = useState<DevBuildingSnapshot>(null);
+  const [exportText, setExportText] = useState<string | null>(null);
+  const [devNote, setDevNote] = useState<string | null>(null);
+
+  function refreshDevSelection() {
+    const api = apiRef.current;
+    if (!api) return;
+    setSelected(api.getSelectedBuilding());
+    setDevTool(api.getDevTool());
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -62,6 +74,18 @@ export function FlyoverApp() {
         },
         onPlaces: (list) => {
           if (!dead) setPlaces(list);
+        },
+        onDevChange: (on) => {
+          if (dead) return;
+          setDevMode(on);
+          if (!on) {
+            setSelected(null);
+            setExportText(null);
+            setDevNote(null);
+          }
+        },
+        onDevSelection: () => {
+          if (!dead) refreshDevSelection();
         },
       });
       if (dead) {
@@ -94,7 +118,7 @@ export function FlyoverApp() {
   function look() {
     const canvas = canvasRef.current;
     apiRef.current?.engage();
-    if (!canvas) return;
+    if (!canvas || apiRef.current?.isDevMode()) return;
     const lock = canvas.requestPointerLock();
     void lock?.catch(() => {});
   }
@@ -128,10 +152,33 @@ export function FlyoverApp() {
     if (Math.hypot(touch.ax, touch.ay) < 0.28) placeKnob(0, 0);
   }
 
+  async function onExport() {
+    const api = apiRef.current;
+    if (!api) return;
+    const text = api.exportBuildingEdits();
+    try {
+      await navigator.clipboard.writeText(text);
+      setExportText(null);
+      setDevNote("Edits copied");
+      window.setTimeout(() => setDevNote(null), 1600);
+    } catch {
+      setExportText(text);
+      setDevNote("Copy failed — select text below");
+    }
+  }
+
   const hdg = Math.round(hud.heading).toString().padStart(3, "0");
+  const rootClass = [
+    "fly-root",
+    engaged ? "is-on" : "",
+    showInfo ? "show-info" : "",
+    devMode ? "is-dev" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
-    <div className={engaged ? (showInfo ? "fly-root is-on show-info" : "fly-root is-on") : "fly-root"}>
+    <div className={rootClass}>
       <canvas ref={canvasRef} className="fly-canvas" />
       <div className="vignette" />
       <div className="crosshair" />
@@ -165,15 +212,31 @@ export function FlyoverApp() {
             Stop
           </button>
           <div className="hud-actions">
-          <button type="button" onClick={() => setPlacesOpen((v) => !v)} data-on={placesOpen ? "true" : "false"}>
-            Places
-          </button>
-          <button type="button" onClick={() => apiRef.current?.cycleLight()} data-on="true">
-            {hud.todLabel}
-          </button>
-          <button type="button" onClick={() => apiRef.current?.toggleMute()} data-on={hud.muted ? "true" : "false"}>
-            {hud.muted ? "Sound off" : "Sound"}
-          </button>
+            <button type="button" onClick={() => setPlacesOpen((v) => !v)} data-on={placesOpen ? "true" : "false"}>
+              Places
+            </button>
+            <button type="button" onClick={() => apiRef.current?.cycleLight()} data-on="true">
+              {hud.todLabel}
+            </button>
+            <button type="button" onClick={() => apiRef.current?.toggleMute()} data-on={hud.muted ? "true" : "false"}>
+              {hud.muted ? "Sound off" : "Sound"}
+            </button>
+            <button
+              type="button"
+              className="dev-chip"
+              data-on={devMode ? "true" : "false"}
+              onClick={() => {
+                const api = apiRef.current;
+                if (!api) return;
+                if (api.isDevMode()) api.exitDevMode();
+                else {
+                  setPlacesOpen(false);
+                  api.enterDevMode();
+                }
+              }}
+            >
+              Dev
+            </button>
           </div>
         </div>
       </header>
@@ -227,24 +290,24 @@ export function FlyoverApp() {
       ) : null}
       {showInfo ? (
         <dl className="telem">
-        <dt>ALT</dt>
-        <dd>{hud.alt} m</dd>
-        <dt>AGL</dt>
-        <dd>{hud.agl} m</dd>
-        <dt>SPD</dt>
-        <dd>
-          {hud.speed.toFixed(1)}
-          {hud.boosting ? <em> boost</em> : null}
-        </dd>
-        <dt>HDG</dt>
-        <dd>
-          {hud.headingText} {hdg}°
-        </dd>
-        <dt>CRZ</dt>
-        <dd>{Math.round(hud.cruise)} m/s</dd>
-        <dt>ZOOM</dt>
-        <dd>{hud.zoom.toFixed(1)}×</dd>
-      </dl>
+          <dt>ALT</dt>
+          <dd>{hud.alt} m</dd>
+          <dt>AGL</dt>
+          <dd>{hud.agl} m</dd>
+          <dt>SPD</dt>
+          <dd>
+            {hud.speed.toFixed(1)}
+            {hud.boosting ? <em> boost</em> : null}
+          </dd>
+          <dt>HDG</dt>
+          <dd>
+            {hud.headingText} {hdg}°
+          </dd>
+          <dt>CRZ</dt>
+          <dd>{Math.round(hud.cruise)} m/s</dd>
+          <dt>ZOOM</dt>
+          <dd>{hud.zoom.toFixed(1)}×</dd>
+        </dl>
       ) : null}
       {!engaged ? (
         <section className="gate">
@@ -270,13 +333,112 @@ export function FlyoverApp() {
           </dl>
         </section>
       ) : null}
-      {engaged && !locked && !fail ? (
+      {engaged && !locked && !fail && !devMode ? (
         <button type="button" className="resume" onClick={look}>
           Click to look
         </button>
       ) : null}
       {fail ? <p className="fail">{fail}</p> : null}
       <p className="legend">Esc releases the mouse · stay above the granite</p>
+      {devMode ? (
+        <div className="dev-panel" role="region" aria-label="Building editor">
+          <div className="dev-row">
+            <button
+              type="button"
+              data-on={devTool === "select" ? "true" : "false"}
+              onClick={() => {
+                apiRef.current?.setDevTool("select");
+                setDevTool("select");
+              }}
+            >
+              Select
+            </button>
+            <button
+              type="button"
+              data-on={devTool === "add" ? "true" : "false"}
+              onClick={() => {
+                apiRef.current?.setDevTool("add");
+                setDevTool("add");
+              }}
+            >
+              Add
+            </button>
+            <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
+              Undo
+            </button>
+            <button type="button" onClick={() => void onExport()}>
+              Export
+            </button>
+          </div>
+          <div className="dev-row">
+            <button
+              type="button"
+              disabled={!selected}
+              onClick={() => apiRef.current?.rotateSelected(-Math.PI / 12)}
+            >
+              Rot −
+            </button>
+            <button
+              type="button"
+              disabled={!selected}
+              onClick={() => apiRef.current?.rotateSelected(Math.PI / 12)}
+            >
+              Rot +
+            </button>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.deleteSelected()}>
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                apiRef.current?.resetBuildingEdits();
+                setDevNote("Edits reset");
+                window.setTimeout(() => setDevNote(null), 1600);
+              }}
+            >
+              Reset
+            </button>
+          </div>
+          <div className="dev-row dev-size">
+            <span>W</span>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(-1, 0, 0)}>
+              −
+            </button>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(1, 0, 0)}>
+              +
+            </button>
+            <span>D</span>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, -1, 0)}>
+              −
+            </button>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, 1, 0)}>
+              +
+            </button>
+            <span>H</span>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, 0, -0.5)}>
+              −
+            </button>
+            <button type="button" disabled={!selected} onClick={() => apiRef.current?.resizeSelected(0, 0, 0.5)}>
+              +
+            </button>
+          </div>
+          <p className="dev-status">
+            {devNote
+              ? devNote
+              : selected
+                ? `Bldg ${selected.slot} · ${selected.w.toFixed(1)}×${selected.d.toFixed(1)}×${selected.h.toFixed(1)} m`
+                : devTool === "add"
+                  ? "Tap ground to place a building"
+                  : "Tap a building to select · drag to move"}
+          </p>
+          {exportText ? (
+            <textarea className="dev-export" readOnly value={exportText} aria-label="Exported building edits" />
+          ) : null}
+          <button type="button" className="dev-exit" onClick={() => apiRef.current?.exitDevMode()}>
+            Exit Dev
+          </button>
+        </div>
+      ) : null}
       <div className="touch-controls">
         <div
           className="stick"
@@ -294,58 +456,95 @@ export function FlyoverApp() {
           <i ref={knob} />
         </div>
         <div className="pad">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              touch.up = 1;
-            }}
-            onPointerUp={() => {
-              touch.up = 0;
-            }}
-            onPointerCancel={() => {
-              touch.up = 0;
-            }}
-          >
-            ↑ Up
-          </button>
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              touch.up = -1;
-            }}
-            onPointerUp={() => {
-              touch.up = 0;
-            }}
-            onPointerCancel={() => {
-              touch.up = 0;
-            }}
-          >
-            ↓ Down
-          </button>
-          <button
-            type="button"
-            className="boost"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              touch.boost = true;
-            }}
-            onPointerUp={() => {
-              touch.boost = false;
-            }}
-            onPointerCancel={() => {
-              touch.boost = false;
-            }}
-          >
-            Boost
-          </button>
-          <button type="button" onClick={() => apiRef.current?.nudgeCruise(-1)}>
-            {"<"} Slower
-          </button>
-          <button type="button" onClick={() => apiRef.current?.nudgeCruise(1)}>
-            Faster {">"}
-          </button>
+          {devMode ? (
+            <>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  touch.up = 1;
+                }}
+                onPointerUp={() => {
+                  touch.up = 0;
+                }}
+                onPointerCancel={() => {
+                  touch.up = 0;
+                }}
+              >
+                ↑ Up
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  touch.up = -1;
+                }}
+                onPointerUp={() => {
+                  touch.up = 0;
+                }}
+                onPointerCancel={() => {
+                  touch.up = 0;
+                }}
+              >
+                ↓ Down
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  touch.up = 1;
+                }}
+                onPointerUp={() => {
+                  touch.up = 0;
+                }}
+                onPointerCancel={() => {
+                  touch.up = 0;
+                }}
+              >
+                ↑ Up
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  touch.up = -1;
+                }}
+                onPointerUp={() => {
+                  touch.up = 0;
+                }}
+                onPointerCancel={() => {
+                  touch.up = 0;
+                }}
+              >
+                ↓ Down
+              </button>
+              <button
+                type="button"
+                className="boost"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  touch.boost = true;
+                }}
+                onPointerUp={() => {
+                  touch.boost = false;
+                }}
+                onPointerCancel={() => {
+                  touch.boost = false;
+                }}
+              >
+                Boost
+              </button>
+              <button type="button" onClick={() => apiRef.current?.nudgeCruise(-1)}>
+                {"<"} Slower
+              </button>
+              <button type="button" onClick={() => apiRef.current?.nudgeCruise(1)}>
+                Faster {">"}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
