@@ -63,7 +63,7 @@ export type FlyoverApi = {
   goTo: (id: string) => void;
   savePlace: (name: string) => void;
   removePlace: (id: string) => void;
-  /** Enter Dev mode and fly overhead of Idypark. */
+  /** Enter Dev mode at the current camera view. */
   enterDevMode: () => void;
   exitDevMode: () => void;
   isDevMode: () => boolean;

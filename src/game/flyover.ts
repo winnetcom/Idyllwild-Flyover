@@ -11,7 +11,7 @@ import {
   type BuildingEditsDoc,
 } from "@/game/building-edits";
 import { createBuildingSystem } from "@/game/buildings";
-import { addIdypark, idyparkDevView } from "@/game/idypark";
+import { addIdypark } from "@/game/idypark";
 import {
   FALLS,
   LABELS,
@@ -1488,6 +1488,8 @@ export async function createFlyover(
   let devLayer: DevLayer = "buildings";
   let devTool: DevTool = "select";
   let devTreeKind: DevTreeKind = "pine";
+  let savedDevPitch = 0;
+  let savedDevZoom = 1;
   let draggingEdit = false;
   let dragPointerId: number | null = null;
   let dragMoved = false;
@@ -1640,7 +1642,7 @@ export async function createFlyover(
       zoom,
       heading: head.deg,
       headingText: head.text,
-      waypoint: devMode ? "Idypark" : (spots[wpIndex]?.name ?? "Valley"),
+      waypoint: spots[wpIndex]?.name ?? "Valley",
       tod,
       todLabel: LOOK[tod].label,
       muted: audio.muted,
@@ -1744,27 +1746,13 @@ export async function createFlyover(
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     looking.clear();
     halt();
+    savedDevPitch = pitch;
+    savedDevZoom = zoom;
     devMode = true;
     devLayer = "buildings";
     devTool = "select";
     draggingEdit = false;
     dragPointerId = null;
-    const view = idyparkDevView();
-    placeAt(
-      {
-        id: "idypark-dev",
-        name: "Idypark",
-        x: view.x,
-        y: view.y,
-        z: view.z,
-        lookX: view.lookX,
-        lookY: view.lookY,
-        lookZ: view.lookZ,
-        hover: view.hover,
-      },
-      false,
-    );
-    zoom = 1.35;
     hooks.onDevChange?.(true);
     hooks.onDevSelection?.();
     emitHud();
@@ -1780,9 +1768,8 @@ export async function createFlyover(
     buildings.flushUploads();
     trees.flushUploads();
     undoStack.length = 0;
-    // Leave a usable flight pitch instead of the overhead stare.
-    pitch = clamp(-0.22, -LIM, LIM);
-    zoom = 1;
+    pitch = clamp(savedDevPitch, -LIM, LIM);
+    zoom = savedDevZoom;
     halt();
     hooks.onDevChange?.(false);
     hooks.onDevSelection?.();
