@@ -202,6 +202,8 @@ export type BuildingSystem = {
   deleteSelected: () => boolean;
   syncSlot: (slot: number) => void;
   syncAll: () => void;
+  /** Force any debounced instance uploads to the GPU now. */
+  flushUploads: () => void;
   getSelected: () => LiveBuilding | null;
   dispose: () => void;
 };
@@ -368,21 +370,29 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   const proxy = new THREE.Group();
   proxy.visible = false;
   proxy.frustumCulled = false;
+  proxy.renderOrder = 4;
   const proxyWall = new THREE.Mesh(wallGeo, wallMat.clone());
   const proxyPlinth = new THREE.Mesh(plinthGeo, plinthMat.clone());
   const proxyRoof = new THREE.Mesh(roofGeo, roofMat.clone());
-  const proxyRidge = new THREE.Mesh(fasciaGeo, fasciaMat);
-  const proxyEaveL = new THREE.Mesh(fasciaGeo, fasciaMat);
-  const proxyEaveR = new THREE.Mesh(fasciaGeo, fasciaMat);
-  const proxyChimney = new THREE.Mesh(chimneyGeo, chimneyMat);
+  const proxyRidge = new THREE.Mesh(fasciaGeo, fasciaMat.clone());
+  const proxyEaveL = new THREE.Mesh(fasciaGeo, fasciaMat.clone());
+  const proxyEaveR = new THREE.Mesh(fasciaGeo, fasciaMat.clone());
+  const proxyChimney = new THREE.Mesh(chimneyGeo, chimneyMat.clone());
   proxyChimney.visible = false;
+  for (const mesh of [proxyWall, proxyPlinth, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney]) {
+    const mat = mesh.material as THREE.Material;
+    mat.depthTest = false;
+    mat.depthWrite = false;
+  }
   proxy.add(proxyPlinth, proxyWall, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney);
 
   let live: LiveBuilding[] = [];
   let selectedSlot = -1;
-  /** When true, the selected slot is hidden in instances and shown via proxy. */
+  /** When true, drag proxy is shown on top; instance buffer uploads wait for commit. */
   let proxyActive = false;
   const bySlot = new Map<number, LiveBuilding>();
+  let markTimer = 0;
+  let markPending = false;
 
   const instanceBufferBytes =
     capacity * 64 * 6 + // walls/plinths/roofs/ridges/eavesL/eavesR
@@ -492,7 +502,12 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     }
   }
 
-  function markMatrices(): void {
+  function flushMatrices(): void {
+    markPending = false;
+    if (markTimer) {
+      window.clearTimeout(markTimer);
+      markTimer = 0;
+    }
     walls.instanceMatrix.needsUpdate = true;
     plinths.instanceMatrix.needsUpdate = true;
     roofs.instanceMatrix.needsUpdate = true;
@@ -502,6 +517,20 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     chimneys.instanceMatrix.needsUpdate = true;
     if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
     if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
+  }
+
+  /** Coalesce GPU uploads — Dev edits write CPU buffers freely, upload at most ~4 Hz. */
+  function markMatrices(): void {
+    markPending = true;
+    if (markTimer) return;
+    markTimer = window.setTimeout(() => {
+      markTimer = 0;
+      if (markPending) flushMatrices();
+    }, 250);
+  }
+
+  function markMatricesNow(): void {
+    flushMatrices();
   }
 
   function layoutProxy(b: LiveBuilding): void {
@@ -554,8 +583,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   function showProxy(b: LiveBuilding): void {
     proxyActive = true;
     proxy.visible = true;
-    hideSlot(b.slot);
-    markMatrices();
+    // Do not hide/upload the instance mid-drag — the proxy draws on top
+    // (depthTest false). One buffer upload happens in commitSelected.
     layoutProxy(b);
   }
 
@@ -597,7 +626,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     for (let i = 0; i < chimneyCap; i++) chimneys.setMatrixAt(i, zero);
     refreshDrawCount();
     for (const b of live) writeSlot(b);
-    markMatrices();
+    markMatricesNow();
     walls.computeBoundingSphere();
     plinths.computeBoundingSphere();
     roofs.computeBoundingSphere();
@@ -631,9 +660,11 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
 
   function selectSlot(slot: number): void {
     if (selectedSlot >= 0 && selectedSlot !== slot) {
+      const wasProxy = proxyActive;
       const prev = bySlot.get(selectedSlot);
       hideProxy();
-      if (prev?.active) {
+      // Flush a pending drag so the previous building lands before switching.
+      if (wasProxy && prev?.active) {
         writeSlot(prev);
         markMatrices();
       }
@@ -643,13 +674,13 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   }
 
   function clearSelection(): void {
-    if (selectedSlot >= 0) {
-      const prev = bySlot.get(selectedSlot);
-      hideProxy();
-      if (prev?.active) {
-        writeSlot(prev);
-        markMatrices();
-      }
+    if (selectedSlot < 0) return;
+    const wasProxy = proxyActive;
+    const prev = bySlot.get(selectedSlot);
+    hideProxy();
+    if (wasProxy && prev?.active) {
+      writeSlot(prev);
+      markMatrices();
     }
     selectedSlot = -1;
   }
@@ -823,16 +854,18 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     deleteSelected,
     syncSlot,
     syncAll,
+    flushUploads: markMatricesNow,
     getSelected,
     dispose() {
+      if (markTimer) window.clearTimeout(markTimer);
       scene.remove(highlight, proxy, walls, plinths, roofs, ridges, eavesL, eavesR, chimneys);
       for (const g of [wallGeo, plinthGeo, roofGeo, fasciaGeo, chimneyGeo, highlightGeo]) g.dispose();
       highlightEdge.geometry.dispose();
       (highlightEdge.material as THREE.Material).dispose();
       for (const m of [wallMat, plinthMat, roofMat, fasciaMat, chimneyMat]) m.dispose();
-      (proxyWall.material as THREE.Material).dispose();
-      (proxyPlinth.material as THREE.Material).dispose();
-      (proxyRoof.material as THREE.Material).dispose();
+      for (const mesh of [proxyWall, proxyPlinth, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney]) {
+        (mesh.material as THREE.Material).dispose();
+      }
       wallTex.dispose();
       roofTex.dispose();
       plinthTex.dispose();

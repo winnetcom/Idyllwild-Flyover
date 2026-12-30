@@ -1,4 +1,4 @@
-export const MAX_ADDED_TREES = 32;
+export const MAX_ADDED_TREES = 16;
 
 export type TreeKind = "pine" | "sequoia";
 

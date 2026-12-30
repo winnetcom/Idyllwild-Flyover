@@ -11,7 +11,7 @@ import {
 export const BUILDING_EDITS_KEY = "idyllwild-flyover-building-edits";
 export const BUILDING_EDITS_VERSION = 1 as const;
 /** Extra GPU instance slots for buildings added in Dev mode. */
-export const MAX_ADDED_BUILDINGS = 48;
+export const MAX_ADDED_BUILDINGS = 24;
 
 export type BuildingPose = BuildingFootprint;
 

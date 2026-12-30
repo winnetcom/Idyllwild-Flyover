@@ -49,6 +49,7 @@ export type TreeSystem = {
   setSelectedKind: (kind: TreeKind) => void;
   addAt: (x: number, z: number, kind: TreeKind) => string;
   deleteSelected: () => boolean;
+  flushUploads: () => void;
   getSelected: () => LiveTree | null;
   dispose: () => void;
 };
@@ -207,8 +208,10 @@ function liveToTreeEdits(
 }
 
 /**
- * Forest pines (instanced billboards) + Idypark/extra sequoias (instanced meshes).
- * Selected tree uses a proxy so drags do not re-upload the full pine buffer.
+ * Forest pines (exact forest-sized InstancedMesh, same as main) + a small
+ * added-pine mesh + Idypark/extra sequoias. Drag uses a proxy so we do not
+ * re-upload the forest buffer every frame; added-pine edits only mark the
+ * small buffer.
  */
 export function createTreeSystem(
   scene: THREE.Scene,
@@ -218,12 +221,18 @@ export function createTreeSystem(
   initialEdits: TreeEdits,
 ): TreeSystem {
   const park = idyparkSequoias();
-  const pineCap = forest.length + MAX_ADDED_TREES;
+  const forestN = Math.max(1, forest.length);
+  const addedCap = Math.max(1, MAX_ADDED_TREES);
   const seqCap = park.length + MAX_ADDED_TREES;
 
-  const pines = new THREE.InstancedMesh(pineGeo, pineMat, Math.max(1, pineCap));
+  // Forest mesh matches main: capacity === forest count (no spare Dev slots).
+  const pines = new THREE.InstancedMesh(pineGeo, pineMat, forestN);
   pines.count = forest.length;
   pines.frustumCulled = false;
+
+  const addedPines = new THREE.InstancedMesh(pineGeo, pineMat, addedCap);
+  addedPines.count = 0;
+  addedPines.frustumCulled = false;
 
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.32, 4.2, 6);
   const folGeos = [
@@ -236,7 +245,7 @@ export function createTreeSystem(
   const seqTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, seqCap));
   const seqFol = folGeos.map((g) => new THREE.InstancedMesh(g, folMat, Math.max(1, seqCap)));
   for (const m of [seqTrunk, ...seqFol]) {
-    m.count = park.length;
+    m.count = Math.max(1, park.length);
     m.frustumCulled = false;
   }
 
@@ -263,31 +272,47 @@ export function createTreeSystem(
   );
   highlight.add(highlightEdge);
 
-  // Proxies — one pine billboard + one sequoia stack; only the active kind is shown.
   const proxyPine = new THREE.Mesh(pineGeo, pineMat.clone());
   proxyPine.visible = false;
+  proxyPine.renderOrder = 4;
+  (proxyPine.material as THREE.Material).depthTest = false;
+  (proxyPine.material as THREE.Material).depthWrite = false;
   const proxySeq = new THREE.Group();
   proxySeq.visible = false;
-  const proxyTrunk = new THREE.Mesh(trunkGeo, trunkMat);
-  const proxyFols = folGeos.map((g) => new THREE.Mesh(g, folMat));
+  proxySeq.renderOrder = 4;
+  const proxyTrunk = new THREE.Mesh(trunkGeo, trunkMat.clone());
+  const proxyFols = folGeos.map((g) => new THREE.Mesh(g, folMat.clone()));
+  for (const mesh of [proxyTrunk, ...proxyFols]) {
+    const mat = mesh.material as THREE.Material;
+    mat.depthTest = false;
+    mat.depthWrite = false;
+  }
   proxySeq.add(proxyTrunk, ...proxyFols);
 
   let live: LiveTree[] = [];
   let selectedId = "";
   let proxyActive = false;
   const byId = new Map<string, LiveTree>();
-
-  // Slot pools: base forest/park occupy 0..n-1; added use free slots from n..
-  let pineDraw = forest.length;
+  let addedPineDraw = 0;
   let seqDraw = park.length;
 
   const instanceBufferBytes =
-    Math.max(1, pineCap) * 64 +
-    Math.max(1, pineCap) * 12 +
+    forestN * 64 +
+    forestN * 12 +
+    addedCap * 64 +
+    addedCap * 12 +
     Math.max(1, seqCap) * 64 * 4;
 
-  function hidePineSlot(slot: number): void {
-    pines.setMatrixAt(slot, zero);
+  function isAddedPine(t: LiveTree): boolean {
+    return t.kind === "pine" && t.id.startsWith("a:");
+  }
+
+  function pineMesh(t: LiveTree): THREE.InstancedMesh {
+    return isAddedPine(t) ? addedPines : pines;
+  }
+
+  function hidePineSlot(mesh: THREE.InstancedMesh, slot: number): void {
+    mesh.setMatrixAt(slot, zero);
   }
 
   function hideSeqSlot(slot: number): void {
@@ -295,15 +320,15 @@ export function createTreeSystem(
     for (const m of seqFol) m.setMatrixAt(slot, zero);
   }
 
-  function writePine(slot: number, t: TreePose): void {
+  function writePineInto(mesh: THREE.InstancedMesh, slot: number, t: TreePose): void {
     const y = terrainHeight(t.x, t.z);
     dummy.position.set(t.x, y, t.z);
     dummy.rotation.set(0, t.rot, 0);
     dummy.scale.set(t.s * 0.92, t.s, t.s * 0.92);
     dummy.updateMatrix();
-    pines.setMatrixAt(slot, dummy.matrix);
+    mesh.setMatrixAt(slot, dummy.matrix);
     tint.setRGB(0.72 + t.hue * 0.2, 0.82 + t.hue * 0.1, 0.62);
-    pines.setColorAt(slot, tint);
+    mesh.setColorAt(slot, tint);
   }
 
   function writeSeq(slot: number, t: TreePose): void {
@@ -324,14 +349,33 @@ export function createTreeSystem(
     }
   }
 
-  function markPine(): void {
-    pines.instanceMatrix.needsUpdate = true;
-    if (pines.instanceColor) pines.instanceColor.needsUpdate = true;
+  const dirtyMeshes = new Set<THREE.InstancedMesh>();
+  let markTimer = 0;
+
+  function flushMarks(): void {
+    if (markTimer) {
+      window.clearTimeout(markTimer);
+      markTimer = 0;
+    }
+    for (const mesh of dirtyMeshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+    dirtyMeshes.clear();
+  }
+
+  function markMesh(mesh: THREE.InstancedMesh): void {
+    dirtyMeshes.add(mesh);
+    if (markTimer) return;
+    markTimer = window.setTimeout(() => {
+      markTimer = 0;
+      flushMarks();
+    }, 250);
   }
 
   function markSeq(): void {
-    seqTrunk.instanceMatrix.needsUpdate = true;
-    for (const m of seqFol) m.instanceMatrix.needsUpdate = true;
+    markMesh(seqTrunk);
+    for (const m of seqFol) markMesh(m);
   }
 
   function layoutProxy(t: LiveTree): void {
@@ -377,30 +421,29 @@ export function createTreeSystem(
   }
 
   function assignSlots(): void {
-    // Clear buffers
-    for (let i = 0; i < pineCap; i++) hidePineSlot(i);
+    flushMarks();
+    for (let i = 0; i < forest.length; i++) hidePineSlot(pines, i);
+    for (let i = 0; i < addedCap; i++) hidePineSlot(addedPines, i);
     for (let i = 0; i < seqCap; i++) hideSeqSlot(i);
 
-    let pineNext = forest.length;
+    let addedNext = 0;
     let seqNext = park.length;
-    // Reserve base slots for matching ids when kind matches origin.
     for (const t of live) {
       t.slot = -1;
       if (!t.active) continue;
       if (proxyActive && t.id === selectedId) continue;
 
       if (t.kind === "pine") {
-        let slot = -1;
         if (t.id.startsWith("p:")) {
           const idx = Number(t.id.slice(2));
-          if (Number.isInteger(idx) && idx >= 0 && idx < forest.length) slot = idx;
+          if (!Number.isInteger(idx) || idx < 0 || idx >= forest.length) continue;
+          t.slot = idx;
+          writePineInto(pines, idx, t);
+        } else {
+          if (addedNext >= addedCap) continue;
+          t.slot = addedNext++;
+          writePineInto(addedPines, t.slot, t);
         }
-        if (slot < 0) {
-          if (pineNext >= pineCap) continue;
-          slot = pineNext++;
-        }
-        t.slot = slot;
-        writePine(slot, t);
       } else {
         let slot = -1;
         if (t.id.startsWith("s:")) {
@@ -415,20 +458,25 @@ export function createTreeSystem(
         writeSeq(slot, t);
       }
     }
-    pineDraw = Math.max(forest.length, pineNext);
+    addedPineDraw = addedNext;
     seqDraw = Math.max(park.length, seqNext);
-    pines.count = Math.max(1, pineDraw);
+    pines.count = Math.max(1, forest.length);
+    addedPines.count = addedPineDraw;
     seqTrunk.count = Math.max(1, seqDraw);
     for (const m of seqFol) m.count = Math.max(1, seqDraw);
-    markPine();
-    markSeq();
+    dirtyMeshes.add(pines);
+    dirtyMeshes.add(addedPines);
+    dirtyMeshes.add(seqTrunk);
+    for (const m of seqFol) dirtyMeshes.add(m);
+    flushMarks();
   }
 
   function hideSelectedInstance(t: LiveTree): void {
     if (t.slot < 0) return;
     if (t.kind === "pine") {
-      hidePineSlot(t.slot);
-      markPine();
+      const mesh = pineMesh(t);
+      hidePineSlot(mesh, t.slot);
+      markMesh(mesh);
     } else {
       hideSeqSlot(t.slot);
       markSeq();
@@ -438,23 +486,29 @@ export function createTreeSystem(
   function writeSelectedInstance(t: LiveTree): void {
     if (t.slot < 0) return;
     if (t.kind === "pine") {
-      writePine(t.slot, t);
-      markPine();
+      const mesh = pineMesh(t);
+      writePineInto(mesh, t.slot, t);
+      markMesh(mesh);
     } else {
       writeSeq(t.slot, t);
       markSeq();
     }
   }
 
-  /** Highlight only — keep the instance drawn until a drag starts (avoids full-buffer uploads on tap). */
+  /** Highlight only — keep the instance drawn until a drag starts. */
   function showHighlight(t: LiveTree): void {
     proxyActive = false;
     proxyPine.visible = false;
     proxySeq.visible = false;
-    layoutProxy(t);
-    // layoutProxy enables the wrong proxy mesh; hide proxies, keep highlight.
-    proxyPine.visible = false;
-    proxySeq.visible = false;
+    const y = terrainHeight(t.x, t.z);
+    if (t.kind === "pine") {
+      highlight.position.set(t.x, y + t.s * 0.55, t.z);
+      highlight.scale.set(t.s * 0.7, t.s * 1.15, t.s * 0.7);
+    } else {
+      highlight.position.set(t.x, y + 3.2 * t.s, t.z);
+      highlight.scale.set(2.4 * t.s, 5.5 * t.s, 2.4 * t.s);
+    }
+    highlight.rotation.set(0, t.rot, 0);
     highlight.visible = true;
   }
 
@@ -463,7 +517,7 @@ export function createTreeSystem(
       layoutProxy(t);
       return;
     }
-    hideSelectedInstance(t);
+    // Keep the instance drawn; proxy overlays it. Upload once on commit.
     proxyActive = true;
     layoutProxy(t);
   }
@@ -538,15 +592,9 @@ export function createTreeSystem(
 
   function commitSelected(): void {
     const t = getSelected();
-    if (!t) return;
-    if (proxyActive) {
-      writeSelectedInstance(t);
-      // Stay selected with highlight only.
-      showHighlight(t);
-    } else {
-      writeSelectedInstance(t);
-      showHighlight(t);
-    }
+    if (!t || !proxyActive) return;
+    writeSelectedInstance(t);
+    showHighlight(t);
   }
 
   function rotateSelected(deltaRad: number): void {
@@ -570,7 +618,6 @@ export function createTreeSystem(
   function setSelectedKind(kind: TreeKind): void {
     const t = getSelected();
     if (!t || t.kind === kind) return;
-    // Hide old-kind slot, then full reslot once for the kind switch.
     if (t.slot >= 0) hideSelectedInstance(t);
     t.kind = kind;
     t.slot = -1;
@@ -601,7 +648,33 @@ export function createTreeSystem(
     live.push(pose);
     byId.set(id, pose);
     selectedId = id;
-    assignSlots();
+
+    if (kind === "pine") {
+      if (addedPineDraw >= addedCap) {
+        live.pop();
+        byId.delete(id);
+        selectedId = "";
+        return "";
+      }
+      pose.slot = addedPineDraw++;
+      writePineInto(addedPines, pose.slot, pose);
+      addedPines.count = addedPineDraw;
+      markMesh(addedPines);
+    } else {
+      const slot = seqDraw;
+      if (slot >= seqCap) {
+        live.pop();
+        byId.delete(id);
+        selectedId = "";
+        return "";
+      }
+      pose.slot = slot;
+      seqDraw = slot + 1;
+      writeSeq(slot, pose);
+      seqTrunk.count = Math.max(1, seqDraw);
+      for (const m of seqFol) m.count = Math.max(1, seqDraw);
+      markSeq();
+    }
     showHighlight(pose);
     return id;
   }
@@ -618,7 +691,7 @@ export function createTreeSystem(
 
   setFromEdits(initialEdits);
 
-  scene.add(pines, seqTrunk, ...seqFol, proxyPine, proxySeq, highlight);
+  scene.add(pines, addedPines, seqTrunk, ...seqFol, proxyPine, proxySeq, highlight);
 
   return {
     get selectedId() {
@@ -637,19 +710,24 @@ export function createTreeSystem(
     setSelectedKind,
     addAt,
     deleteSelected,
+    flushUploads: flushMarks,
     getSelected,
     dispose() {
-      scene.remove(pines, seqTrunk, ...seqFol, proxyPine, proxySeq, highlight);
+      if (markTimer) window.clearTimeout(markTimer);
+      scene.remove(pines, addedPines, seqTrunk, ...seqFol, proxyPine, proxySeq, highlight);
       trunkGeo.dispose();
       for (const g of folGeos) g.dispose();
       trunkMat.dispose();
       folMat.dispose();
       (proxyPine.material as THREE.Material).dispose();
+      (proxyTrunk.material as THREE.Material).dispose();
+      for (const mesh of proxyFols) (mesh.material as THREE.Material).dispose();
       highlightGeo.dispose();
       highlightEdge.geometry.dispose();
       (highlightEdge.material as THREE.Material).dispose();
       (highlight.material as THREE.Material).dispose();
       pines.dispose();
+      addedPines.dispose();
       seqTrunk.dispose();
       for (const m of seqFol) m.dispose();
     },

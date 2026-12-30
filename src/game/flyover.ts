@@ -1068,10 +1068,15 @@ export async function createFlyover(
   touch: TouchState,
   hooks: Hooks,
 ): Promise<FlyoverApi> {
+  const ua = navigator.userAgent || "";
+  const ios =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1);
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   const cores = navigator.hardwareConcurrency ?? 4;
   const low = cores <= 2;
-  const phone = coarse || cores <= 4;
+  // iOS / WKWebView must use the mobile path even when the simulator reports many cores.
+  const phone = ios || coarse || cores <= 4;
   let renderer: THREE.WebGLRenderer;
   try {
     renderer = new THREE.WebGLRenderer({
@@ -1084,7 +1089,8 @@ export async function createFlyover(
     hooks.onFail("This browser couldn't start the valley view.");
     return noop;
   }
-  const pixelRatio = low ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  // Cap phone DPR at 1 — halves the WebGL framebuffer vs devicePixelRatio 2/3.
+  const pixelRatio = phone || low ? 1 : Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(pixelRatio);
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
@@ -1159,7 +1165,7 @@ export async function createFlyover(
     renderer.dispose();
     return noop;
   }
-  const aniso = phone ? 4 : renderer.capabilities.getMaxAnisotropy();
+  const aniso = phone ? 2 : renderer.capabilities.getMaxAnisotropy();
   satTex.colorSpace = THREE.NoColorSpace;
   satTex.anisotropy = aniso;
   satTex.wrapS = THREE.ClampToEdgeWrapping;
@@ -1194,7 +1200,7 @@ export async function createFlyover(
     side: THREE.DoubleSide,
   });
   // Nearly square 8.0 × 8.9 km Idyllwild tile — keep X/Z segment counts matched.
-  const groundSeg = low ? 260 : phone ? 440 : 560;
+  const groundSeg = low ? 260 : phone ? 380 : 560;
   const terrain = new THREE.Mesh(buildGround(groundSeg, groundSeg), groundMat);
   terrain.frustumCulled = false;
   scene.add(terrain);
@@ -1505,7 +1511,7 @@ export async function createFlyover(
   function pushUndo(): void {
     undoStack.push(cloneBuildingEdits(sessionEdits));
     // Keep undo shallow — full edit docs, not per-frame geometry copies.
-    if (undoStack.length > 12) undoStack.shift();
+    if (undoStack.length > 8) undoStack.shift();
   }
 
   function persistSession(): void {
@@ -1771,6 +1777,9 @@ export async function createFlyover(
     dragPointerId = null;
     buildings.clearSelection();
     trees.clearSelection();
+    buildings.flushUploads();
+    trees.flushUploads();
+    undoStack.length = 0;
     // Leave a usable flight pitch instead of the overhead stare.
     pitch = clamp(-0.22, -LIM, LIM);
     zoom = 1;
