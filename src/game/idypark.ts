@@ -158,26 +158,3 @@ export function addIdypark(scene: THREE.Scene): THREE.Group {
   scene.add(root);
   return root;
 }
-
-/** Overhead Dev-mode camera target for editing near Idypark. */
-export function idyparkDevView(): {
-  x: number;
-  y: number;
-  z: number;
-  lookX: number;
-  lookY: number;
-  lookZ: number;
-  hover: number;
-} {
-  const ground = terrainHeight(IDYPARK.x, IDYPARK.z);
-  const hover = 88;
-  return {
-    x: IDYPARK.x + 12,
-    y: ground + hover,
-    z: IDYPARK.z + 4,
-    lookX: IDYPARK.x,
-    lookY: ground + 1,
-    lookZ: IDYPARK.z,
-    hover,
-  };
-}
