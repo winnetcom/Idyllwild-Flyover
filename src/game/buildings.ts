@@ -559,6 +559,15 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     layoutProxy(b);
   }
 
+  /** Highlight without hiding the instance — defer buffer upload until a drag starts. */
+  function showHighlightOnly(b: LiveBuilding): void {
+    proxyActive = false;
+    proxy.visible = false;
+    layoutProxy(b);
+    proxy.visible = false;
+    highlight.visible = true;
+  }
+
   function hideProxy(): void {
     proxy.visible = false;
     proxyActive = false;
@@ -571,8 +580,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
       hideProxy();
       return;
     }
-    if (!proxyActive) showProxy(b);
-    else layoutProxy(b);
+    if (proxyActive) layoutProxy(b);
+    else showHighlightOnly(b);
   }
 
   function syncSlot(slot: number): void {
@@ -593,8 +602,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     plinths.computeBoundingSphere();
     roofs.computeBoundingSphere();
     if (selectedSlot >= 0 && bySlot.get(selectedSlot)?.active) {
-      const b = bySlot.get(selectedSlot)!;
-      showProxy(b);
+      showHighlightOnly(bySlot.get(selectedSlot)!);
     } else {
       hideProxy();
     }
@@ -686,16 +694,23 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   function commitSelected(): void {
     const b = getSelected();
     if (!b) return;
-    // Keep proxy for selection highlight; instance stays hidden while selected.
-    layoutProxy(b);
+    if (proxyActive) {
+      writeSlot(b);
+      markMatrices();
+    }
+    showHighlightOnly(b);
   }
 
   function rotateSelected(deltaRad: number): void {
     const b = getSelected();
     if (!b) return;
     b.angle += deltaRad;
-    if (!proxyActive) showProxy(b);
-    else layoutProxy(b);
+    if (proxyActive) {
+      hideProxy();
+    }
+    writeSlot(b);
+    markMatrices();
+    showHighlightOnly(b);
   }
 
   function resizeSelected(dw: number, dd: number, dh: number): void {
@@ -704,8 +719,10 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     b.w = clamp(b.w + dw, 3, 80);
     b.d = clamp(b.d + dd, 3, 80);
     b.h = clamp(b.h + dh, 2, 24);
-    if (!proxyActive) showProxy(b);
-    else layoutProxy(b);
+    if (proxyActive) hideProxy();
+    writeSlot(b);
+    markMatrices();
+    showHighlightOnly(b);
   }
 
   function setSelectedSize(w: number, d: number, h: number): void {
@@ -714,8 +731,10 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     b.w = clamp(w, 3, 80);
     b.d = clamp(d, 3, 80);
     b.h = clamp(h, 2, 24);
-    if (!proxyActive) showProxy(b);
-    else layoutProxy(b);
+    if (proxyActive) hideProxy();
+    writeSlot(b);
+    markMatrices();
+    showHighlightOnly(b);
   }
 
   function addAt(x: number, z: number): number {
@@ -751,7 +770,9 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     }
     refreshDrawCount();
     selectedSlot = slot;
-    showProxy(pose);
+    writeSlot(pose);
+    markMatrices();
+    showHighlightOnly(pose);
     return slot;
   }
 

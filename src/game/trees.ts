@@ -424,17 +424,47 @@ export function createTreeSystem(
     markSeq();
   }
 
-  function showProxy(t: LiveTree): void {
-    proxyActive = true;
-    if (t.slot >= 0) {
-      if (t.kind === "pine") {
-        hidePineSlot(t.slot);
-        markPine();
-      } else {
-        hideSeqSlot(t.slot);
-        markSeq();
-      }
+  function hideSelectedInstance(t: LiveTree): void {
+    if (t.slot < 0) return;
+    if (t.kind === "pine") {
+      hidePineSlot(t.slot);
+      markPine();
+    } else {
+      hideSeqSlot(t.slot);
+      markSeq();
     }
+  }
+
+  function writeSelectedInstance(t: LiveTree): void {
+    if (t.slot < 0) return;
+    if (t.kind === "pine") {
+      writePine(t.slot, t);
+      markPine();
+    } else {
+      writeSeq(t.slot, t);
+      markSeq();
+    }
+  }
+
+  /** Highlight only — keep the instance drawn until a drag starts (avoids full-buffer uploads on tap). */
+  function showHighlight(t: LiveTree): void {
+    proxyActive = false;
+    proxyPine.visible = false;
+    proxySeq.visible = false;
+    layoutProxy(t);
+    // layoutProxy enables the wrong proxy mesh; hide proxies, keep highlight.
+    proxyPine.visible = false;
+    proxySeq.visible = false;
+    highlight.visible = true;
+  }
+
+  function beginProxyDrag(t: LiveTree): void {
+    if (proxyActive) {
+      layoutProxy(t);
+      return;
+    }
+    hideSelectedInstance(t);
+    proxyActive = true;
     layoutProxy(t);
   }
 
@@ -449,7 +479,7 @@ export function createTreeSystem(
     assignSlots();
     if (selectedId) {
       const t = byId.get(selectedId);
-      if (t?.active) showProxy(t);
+      if (t?.active) showHighlight(t);
     }
   }
 
@@ -465,20 +495,21 @@ export function createTreeSystem(
   function selectId(id: string): void {
     if (selectedId && selectedId !== id) {
       const prev = byId.get(selectedId);
+      if (prev?.active && proxyActive) writeSelectedInstance(prev);
       hideProxy();
-      if (prev?.active) assignSlots();
     }
     const t = byId.get(id);
     selectedId = t?.active ? id : "";
-    if (selectedId) showProxy(t!);
+    if (selectedId) showHighlight(t!);
     else hideProxy();
   }
 
   function clearSelection(): void {
     if (!selectedId) return;
+    const prev = byId.get(selectedId);
+    if (prev?.active && proxyActive) writeSelectedInstance(prev);
     hideProxy();
     selectedId = "";
-    assignSlots();
   }
 
   function pickAt(worldX: number, worldZ: number): string {
@@ -502,42 +533,52 @@ export function createTreeSystem(
     if (!t) return;
     t.x = x;
     t.z = z;
-    if (!proxyActive) showProxy(t);
-    else layoutProxy(t);
+    beginProxyDrag(t);
   }
 
   function commitSelected(): void {
     const t = getSelected();
     if (!t) return;
-    layoutProxy(t);
+    if (proxyActive) {
+      writeSelectedInstance(t);
+      // Stay selected with highlight only.
+      showHighlight(t);
+    } else {
+      writeSelectedInstance(t);
+      showHighlight(t);
+    }
   }
 
   function rotateSelected(deltaRad: number): void {
     const t = getSelected();
     if (!t) return;
     t.rot += deltaRad;
-    if (!proxyActive) showProxy(t);
-    else layoutProxy(t);
+    if (proxyActive) hideProxy();
+    writeSelectedInstance(t);
+    showHighlight(t);
   }
 
   function resizeSelected(ds: number): void {
     const t = getSelected();
     if (!t) return;
     t.s = clamp(t.s + ds, t.kind === "pine" ? 6 : 0.55, t.kind === "pine" ? 36 : 2.4);
-    if (!proxyActive) showProxy(t);
-    else layoutProxy(t);
+    if (proxyActive) hideProxy();
+    writeSelectedInstance(t);
+    showHighlight(t);
   }
 
   function setSelectedKind(kind: TreeKind): void {
     const t = getSelected();
     if (!t || t.kind === kind) return;
+    // Hide old-kind slot, then full reslot once for the kind switch.
+    if (t.slot >= 0) hideSelectedInstance(t);
     t.kind = kind;
+    t.slot = -1;
     if (kind === "pine" && t.s < 6) t.s = 14;
     if (kind === "sequoia" && t.s > 2.4) t.s = 1.1;
-    // Re-slot into the other instance set.
     hideProxy();
     assignSlots();
-    showProxy(t);
+    showHighlight(t);
   }
 
   function addAt(x: number, z: number, kind: TreeKind): string {
@@ -561,7 +602,7 @@ export function createTreeSystem(
     byId.set(id, pose);
     selectedId = id;
     assignSlots();
-    showProxy(pose);
+    showHighlight(pose);
     return id;
   }
 
@@ -569,9 +610,9 @@ export function createTreeSystem(
     const t = getSelected();
     if (!t) return false;
     t.active = false;
+    if (t.slot >= 0) hideSelectedInstance(t);
     hideProxy();
     selectedId = "";
-    assignSlots();
     return true;
   }
 
