@@ -1,7 +1,18 @@
 import * as THREE from "three";
 import { ValleyAudio } from "@/game/audio";
 import {
-  BUILDINGS,
+  clearLocalBuildingEdits,
+  cloneBuildingEdits,
+  exportBuildingEditsJson,
+  loadBundledBuildingEdits,
+  loadLocalBuildingEdits,
+  mergeBuildingEdits,
+  saveLocalBuildingEdits,
+  type BuildingEditsDoc,
+} from "@/game/building-edits";
+import { createBuildingSystem } from "@/game/buildings";
+import { addIdypark, idyparkDevView } from "@/game/idypark";
+import {
   FALLS,
   LABELS,
   RIVER,
@@ -23,7 +34,16 @@ import {
   type RoadLabelPoint,
   type Waypoint,
 } from "@/game/terrain";
-import type { FlyoverApi, HudSnapshot, TimeOfDay, TouchState } from "@/game/types";
+import { createTreeSystem } from "@/game/trees";
+import type {
+  DevLayer,
+  DevTool,
+  DevTreeKind,
+  FlyoverApi,
+  HudSnapshot,
+  TimeOfDay,
+  TouchState,
+} from "@/game/types";
 
 const LIM = (80 * Math.PI) / 180;
 const TOD_ORDER: TimeOfDay[] = ["golden", "midday", "dusk"];
@@ -264,8 +284,10 @@ void main() {
 type Hooks = {
   onHud: (h: HudSnapshot) => void;
   onEngage: () => void;
-  onFail: (message: string) => void;
+  onFail: (message: string | null) => void;
   onPlaces: (places: { id: string; name: string; saved?: boolean }[]) => void;
+  onDevChange?: (dev: boolean) => void;
+  onDevSelection?: () => void;
 };
 
 type Blend = {
@@ -290,6 +312,23 @@ const noop: FlyoverApi = {
   goTo() {},
   savePlace() {},
   removePlace() {},
+  enterDevMode() {},
+  exitDevMode() {},
+  isDevMode: () => false,
+  setDevLayer() {},
+  getDevLayer: () => "buildings",
+  setDevTool() {},
+  getDevTool: () => "select",
+  setDevTreeKind() {},
+  getDevTreeKind: () => "pine",
+  rotateSelected() {},
+  resizeSelected() {},
+  deleteSelected() {},
+  undoDevEdit() {},
+  resetBuildingEdits() {},
+  exportBuildingEdits: () => "{}\n",
+  getSelectedBuilding: () => null,
+  getSelectedTree: () => null,
 };
 
 function clamp(v: number, a: number, b: number): number {
@@ -863,384 +902,6 @@ function pineGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Deterministic hash for stable per-building variety. */
-function buildingHash(i: number, x: number, z: number): number {
-  let h = (Math.imul(i + 1, 374761393) ^ Math.imul(Math.floor(x * 12.9898), 127412617)) >>> 0;
-  h = (h ^ Math.imul(Math.floor(z * 78.233), 917381)) >>> 0;
-  return h;
-}
-
-/** Symmetric triangular gable prism: ridge along +Z, pitch across X, height +Y. */
-function gableRoofGeo(): THREE.BufferGeometry {
-  // Unit prism: X/Z in [-0.5, 0.5], ridge at Y=1, eaves at Y=0.
-  const pos = new Float32Array([
-    // left slope
-    -0.5, 0, -0.5, 0, 1, -0.5, -0.5, 0, 0.5, 0, 1, 0.5,
-    // right slope
-    0.5, 0, -0.5, 0.5, 0, 0.5, 0, 1, -0.5, 0, 1, 0.5,
-    // front gable
-    -0.5, 0, -0.5, 0.5, 0, -0.5, 0, 1, -0.5,
-    // back gable
-    -0.5, 0, 0.5, 0, 1, 0.5, 0.5, 0, 0.5,
-  ]);
-  const uv = new Float32Array([
-    0, 0, 0.5, 1, 1, 0, 0.5, 1, 0, 0, 1, 0, 0.5, 1, 0.5, 1, 0, 0, 1, 0, 0.5, 1, 0, 0, 0.5, 1, 1, 0,
-  ]);
-  const idx = [
-    0, 2, 1, 1, 2, 3, // left slope (outward -X)
-    4, 6, 5, 6, 7, 5, // right slope (outward +X)
-    8, 10, 9, // front gable (outward -Z)
-    11, 13, 12, // back gable (outward +Z)
-  ];
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function makeWallTex(): THREE.CanvasTexture {
-  const s = 256;
-  const c = document.createElement("canvas");
-  c.width = s;
-  c.height = s;
-  const g = c.getContext("2d")!;
-  // Cedar / wood siding base.
-  g.fillStyle = "#c4a078";
-  g.fillRect(0, 0, s, s);
-  const plankH = 14;
-  for (let y = 0; y < s; y += plankH) {
-    const shade = 0.92 + ((y * 17) % 7) * 0.012;
-    g.fillStyle = `rgb(${Math.floor(196 * shade)},${Math.floor(160 * shade)},${Math.floor(120 * shade)})`;
-    g.fillRect(0, y, s, plankH - 1);
-    g.fillStyle = "rgba(60,40,24,0.28)";
-    g.fillRect(0, y + plankH - 1, s, 1);
-    // Subtle grain.
-    g.fillStyle = "rgba(90,60,35,0.06)";
-    for (let x = 4; x < s; x += 18 + (y % 5)) {
-      g.fillRect(x, y + 2, 1, plankH - 4);
-    }
-  }
-  // Corner / eave trim boards.
-  g.fillStyle = "#a88860";
-  g.fillRect(0, 0, 10, s);
-  g.fillRect(s - 10, 0, 10, s);
-  g.fillRect(0, 0, s, 8);
-  g.fillStyle = "rgba(40,28,16,0.35)";
-  g.fillRect(9, 0, 1, s);
-  g.fillRect(s - 10, 0, 1, s);
-
-  const drawWindow = (wx: number, wy: number, ww: number, wh: number, lit: boolean) => {
-    g.fillStyle = "#5a4a38";
-    g.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
-    g.fillStyle = lit ? "#d4a86a" : "#1a2830";
-    g.fillRect(wx, wy, ww, wh);
-    if (lit) {
-      g.fillStyle = "rgba(255,220,150,0.35)";
-      g.fillRect(wx, wy, ww, wh);
-    } else {
-      g.fillStyle = "rgba(120,160,180,0.18)";
-      g.fillRect(wx + 2, wy + 2, ww * 0.35, wh * 0.4);
-    }
-    g.strokeStyle = "#3a3028";
-    g.lineWidth = 2;
-    g.strokeRect(wx, wy, ww, wh);
-    g.beginPath();
-    g.moveTo(wx + ww / 2, wy);
-    g.lineTo(wx + ww / 2, wy + wh);
-    g.moveTo(wx, wy + wh / 2);
-    g.lineTo(wx + ww, wy + wh / 2);
-    g.stroke();
-  };
-  // Framed multi-pane windows — upper and ground levels.
-  drawWindow(36, 28, 44, 48, false);
-  drawWindow(176, 28, 44, 48, true);
-  drawWindow(36, 140, 40, 52, false);
-  drawWindow(176, 148, 40, 44, false);
-  // Front door accent on ground level.
-  g.fillStyle = "#4a3424";
-  g.fillRect(108, 150, 40, 90);
-  g.fillStyle = "#6a4a30";
-  g.fillRect(112, 154, 32, 82);
-  g.fillStyle = "#c9a45a";
-  g.beginPath();
-  g.arc(138, 196, 3, 0, Math.PI * 2);
-  g.fill();
-  g.fillStyle = "rgba(255,255,255,0.12)";
-  g.fillRect(116, 160, 12, 20);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function makeRoofTex(): THREE.CanvasTexture {
-  const s = 256;
-  const c = document.createElement("canvas");
-  c.width = s;
-  c.height = s;
-  const g = c.getContext("2d")!;
-  g.fillStyle = "#9a948c";
-  g.fillRect(0, 0, s, s);
-  // Architectural shingles / standing-seam mix — light midtones so instance tints read in daylight.
-  const rowH = 12;
-  for (let y = 0; y < s; y += rowH) {
-    const odd = (y / rowH) % 2;
-    for (let x = odd * 8; x < s; x += 16) {
-      const v = 140 + ((x * 13 + y * 7) % 40);
-      g.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
-      g.fillRect(x, y, 15, rowH - 1);
-      g.fillStyle = "rgba(60,54,48,0.22)";
-      g.fillRect(x, y + rowH - 1, 15, 1);
-      g.fillRect(x + 14, y, 1, rowH);
-    }
-  }
-  // Occasional standing-seam verticals for metal-roof reads.
-  g.fillStyle = "rgba(160,168,158,0.45)";
-  for (let x = 20; x < s; x += 48) {
-    g.fillRect(x, 0, 2, s);
-  }
-  // Darker ridge / eave band cues in the texture.
-  g.fillStyle = "rgba(50,46,40,0.35)";
-  g.fillRect(0, 0, s, 6);
-  g.fillRect(0, s - 6, s, 6);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function makePlinthTex(): THREE.CanvasTexture {
-  const s = 128;
-  const c = document.createElement("canvas");
-  c.width = s;
-  c.height = s;
-  const g = c.getContext("2d")!;
-  g.fillStyle = "#7a7368";
-  g.fillRect(0, 0, s, s);
-  // Stacked mountain stone / concrete courses.
-  const rowH = 16;
-  for (let y = 0; y < s; y += rowH) {
-    const odd = (y / rowH) % 2;
-    let x = odd * -10;
-    while (x < s) {
-      const ww = 18 + ((x + y) % 5) * 3;
-      const shade = 0.85 + (((x * 3 + y) % 9) * 0.025);
-      g.fillStyle = `rgb(${Math.floor(118 * shade)},${Math.floor(110 * shade)},${Math.floor(98 * shade)})`;
-      g.fillRect(x + 1, y + 1, ww - 2, rowH - 2);
-      g.strokeStyle = "rgba(40,36,30,0.4)";
-      g.strokeRect(x + 0.5, y + 0.5, ww - 1, rowH - 1);
-      x += ww;
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-/** Real OSM cabin / village footprints seated on mountain terrain. */
-function addBuildings(scene: THREE.Scene): void {
-  const n = BUILDINGS.length;
-  if (n === 0) return;
-
-  const EAVES = 0.45;
-  const WALL_COLORS = [
-    0xb57a4a, // warm cedar
-    0x8f4a2a, // redwood
-    0xa89070, // weathered pine
-    0x7a8a6a, // sage green
-    0xe8dcc8, // warm mountain cream
-    0x8b3a3a, // muted barn red
-  ];
-  const ROOF_COLORS = [
-    0x8a8680, // charcoal shingle
-    0x5f8a68, // forest-green metal
-    0x9a7350, // cedar brown shake
-    0x8890a0, // weathered slate
-  ];
-
-  const wallGeo = new THREE.BoxGeometry(1, 1, 1);
-  wallGeo.translate(0, 0.5, 0);
-  const plinthGeo = new THREE.BoxGeometry(1, 1, 1);
-  plinthGeo.translate(0, 0.5, 0);
-  const roofGeo = gableRoofGeo();
-  const fasciaGeo = new THREE.BoxGeometry(1, 1, 1);
-  fasciaGeo.translate(0, 0.5, 0);
-  const chimneyGeo = new THREE.BoxGeometry(1, 1, 1);
-  chimneyGeo.translate(0, 0.5, 0);
-
-  const wallTex = makeWallTex();
-  const roofTex = makeRoofTex();
-  const plinthTex = makePlinthTex();
-
-  const wallMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0xffffff });
-  const plinthMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xffffff });
-  const roofMat = new THREE.MeshLambertMaterial({
-    map: roofTex,
-    color: 0xffffff,
-    emissive: 0x5a564e,
-    emissiveMap: roofTex,
-    emissiveIntensity: 0.35,
-  });
-  const fasciaMat = new THREE.MeshLambertMaterial({ color: 0x1a1510 });
-  const chimneyMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xb0a898 });
-
-  // Pre-count residential chimneys (~45%).
-  const chimneyOf = new Int32Array(n).fill(-1);
-  let chimneyN = 0;
-  for (let i = 0; i < n; i++) {
-    const b = BUILDINGS[i]!;
-    const h = buildingHash(i, b.x, b.z);
-    if (b.w <= 22 && b.d <= 22 && h % 100 < 45) {
-      chimneyOf[i] = chimneyN++;
-    }
-  }
-
-  const walls = new THREE.InstancedMesh(wallGeo, wallMat, n);
-  const plinths = new THREE.InstancedMesh(plinthGeo, plinthMat, n);
-  const roofs = new THREE.InstancedMesh(roofGeo, roofMat, n);
-  const ridges = new THREE.InstancedMesh(fasciaGeo, fasciaMat, n);
-  const eavesL = new THREE.InstancedMesh(fasciaGeo, fasciaMat, n);
-  const eavesR = new THREE.InstancedMesh(fasciaGeo, fasciaMat, n);
-  const chimneys =
-    chimneyN > 0 ? new THREE.InstancedMesh(chimneyGeo, chimneyMat, chimneyN) : null;
-  const dummy = new THREE.Object3D();
-  const tint = new THREE.Color();
-
-  for (let i = 0; i < n; i++) {
-    const b = BUILDINGS[i]!;
-    const c = Math.cos(b.angle);
-    const s = Math.sin(b.angle);
-    const h = buildingHash(i, b.x, b.z);
-    // Sit snug on the lot; stone plinth carries the downslope gap.
-    const floor = terrainHeight(b.x, b.z) + 0.15;
-    let cornerMin = floor;
-    for (const [lx, lz] of [
-      [-b.w * 0.5, -b.d * 0.5],
-      [b.w * 0.5, -b.d * 0.5],
-      [-b.w * 0.5, b.d * 0.5],
-      [b.w * 0.5, b.d * 0.5],
-    ] as const) {
-      const wx = b.x + lx * c - lz * s;
-      const wz = b.z + lx * s + lz * c;
-      cornerMin = Math.min(cornerMin, terrainHeight(wx, wz));
-    }
-    const plinthH = clamp(floor - cornerMin + 0.55, 0.9, 8);
-
-    dummy.position.set(b.x, floor, b.z);
-    dummy.rotation.set(0, b.angle, 0);
-    dummy.scale.set(b.w, b.h, b.d);
-    dummy.updateMatrix();
-    walls.setMatrixAt(i, dummy.matrix);
-    tint.setHex(WALL_COLORS[h % WALL_COLORS.length]!);
-    walls.setColorAt(i, tint);
-
-    dummy.position.set(b.x, floor - plinthH, b.z);
-    dummy.rotation.set(0, b.angle, 0);
-    dummy.scale.set(b.w + 1.1, plinthH, b.d + 1.1);
-    dummy.updateMatrix();
-    plinths.setMatrixAt(i, dummy.matrix);
-
-    // Ridge along the longer horizontal axis for a natural mountain roofline.
-    const ridgeAlongW = b.w >= b.d;
-    const across = ridgeAlongW ? b.d : b.w;
-    const along = ridgeAlongW ? b.w : b.d;
-    const large = Math.min(b.w, b.d) > 20;
-    // Steeper cabin pitch reads clearly from drone altitude; campus roofs stay lower.
-    const pitch = large ? 0.2 : 0.55;
-    const roofH = clamp((across * 0.5 + EAVES) * pitch, large ? 0.7 : 1.35, large ? 2.0 : 4.2);
-    const acrossSpan = across + EAVES * 2;
-    const alongSpan = along + EAVES * 2;
-    const roofYaw = b.angle + (ridgeAlongW ? Math.PI / 2 : 0);
-    const roofY = floor + b.h;
-
-    dummy.position.set(b.x, roofY, b.z);
-    dummy.rotation.set(0, roofYaw, 0);
-    dummy.scale.set(acrossSpan, roofH, alongSpan);
-    dummy.updateMatrix();
-    roofs.setMatrixAt(i, dummy.matrix);
-    tint.setHex(ROOF_COLORS[(h >>> 3) % ROOF_COLORS.length]!);
-    roofs.setColorAt(i, tint);
-
-    // Dark ridge fascia.
-    dummy.position.set(b.x, roofY + roofH - 0.04, b.z);
-    dummy.rotation.set(0, roofYaw, 0);
-    dummy.scale.set(0.14, 0.12, alongSpan + 0.08);
-    dummy.updateMatrix();
-    ridges.setMatrixAt(i, dummy.matrix);
-
-    // Dark eave fascia on both long eaves (local ±X after roofYaw).
-    const eaveLift = 0.08;
-    const eaveOff = acrossSpan * 0.5;
-    const eaveX = Math.cos(roofYaw) * eaveOff;
-    const eaveZ = -Math.sin(roofYaw) * eaveOff;
-    dummy.position.set(b.x - eaveX, roofY - eaveLift, b.z - eaveZ);
-    dummy.rotation.set(0, roofYaw, 0);
-    dummy.scale.set(0.12, 0.14, alongSpan + 0.06);
-    dummy.updateMatrix();
-    eavesL.setMatrixAt(i, dummy.matrix);
-    dummy.position.set(b.x + eaveX, roofY - eaveLift, b.z + eaveZ);
-    dummy.updateMatrix();
-    eavesR.setMatrixAt(i, dummy.matrix);
-
-    const ci = chimneyOf[i]!;
-    if (chimneys && ci >= 0) {
-      // Seat through the roof slope near the ridge.
-      const side = (h >>> 5) & 1 ? 1 : -1;
-      const alongT = (((h >>> 7) % 100) / 100 - 0.5) * along * 0.45;
-      const acrossT = side * across * 0.12;
-      const localX = ridgeAlongW ? alongT : acrossT;
-      const localZ = ridgeAlongW ? acrossT : alongT;
-      const wx = b.x + localX * c - localZ * s;
-      const wz = b.z + localX * s + localZ * c;
-      const chimH = 2.2 + ((h >>> 9) % 5) * 0.2;
-      const chimBase = roofY + roofH * 0.28;
-      dummy.position.set(wx, chimBase, wz);
-      dummy.rotation.set(0, b.angle, 0);
-      dummy.scale.set(0.7, chimH, 0.85);
-      dummy.updateMatrix();
-      chimneys.setMatrixAt(ci, dummy.matrix);
-    }
-  }
-
-  walls.instanceMatrix.needsUpdate = true;
-  if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
-  plinths.instanceMatrix.needsUpdate = true;
-  roofs.instanceMatrix.needsUpdate = true;
-  if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
-  ridges.instanceMatrix.needsUpdate = true;
-  eavesL.instanceMatrix.needsUpdate = true;
-  eavesR.instanceMatrix.needsUpdate = true;
-  walls.computeBoundingSphere();
-  plinths.computeBoundingSphere();
-  roofs.computeBoundingSphere();
-  ridges.computeBoundingSphere();
-  eavesL.computeBoundingSphere();
-  eavesR.computeBoundingSphere();
-  walls.frustumCulled = false;
-  plinths.frustumCulled = false;
-  roofs.frustumCulled = false;
-  ridges.frustumCulled = false;
-  eavesL.frustumCulled = false;
-  eavesR.frustumCulled = false;
-  scene.add(plinths, walls, roofs, ridges, eavesL, eavesR);
-  if (chimneys) {
-    chimneys.instanceMatrix.needsUpdate = true;
-    chimneys.computeBoundingSphere();
-    chimneys.frustumCulled = false;
-    scene.add(chimneys);
-  }
-}
-
 function softTex(): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = 64;
@@ -1407,10 +1068,15 @@ export async function createFlyover(
   touch: TouchState,
   hooks: Hooks,
 ): Promise<FlyoverApi> {
+  const ua = navigator.userAgent || "";
+  const ios =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1);
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   const cores = navigator.hardwareConcurrency ?? 4;
   const low = cores <= 2;
-  const phone = coarse || cores <= 4;
+  // iOS / WKWebView must use the mobile path even when the simulator reports many cores.
+  const phone = ios || coarse || cores <= 4;
   let renderer: THREE.WebGLRenderer;
   try {
     renderer = new THREE.WebGLRenderer({
@@ -1423,11 +1089,15 @@ export async function createFlyover(
     hooks.onFail("This browser couldn't start the valley view.");
     return noop;
   }
-  const pixelRatio = low ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  // Cap phone DPR at 1 — halves the WebGL framebuffer vs devicePixelRatio 2/3.
+  const pixelRatio = phone || low ? 1 : Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(pixelRatio);
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     hooks.onFail("The valley view ran out of memory. Reload the page to try again.");
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    hooks.onFail(null);
   });
   renderer.setClearColor(0x24588f, 1);
   const bootW = canvas.clientWidth || window.innerWidth;
@@ -1495,7 +1165,7 @@ export async function createFlyover(
     renderer.dispose();
     return noop;
   }
-  const aniso = phone ? 4 : renderer.capabilities.getMaxAnisotropy();
+  const aniso = phone ? 2 : renderer.capabilities.getMaxAnisotropy();
   satTex.colorSpace = THREE.NoColorSpace;
   satTex.anisotropy = aniso;
   satTex.wrapS = THREE.ClampToEdgeWrapping;
@@ -1530,7 +1200,7 @@ export async function createFlyover(
     side: THREE.DoubleSide,
   });
   // Nearly square 8.0 × 8.9 km Idyllwild tile — keep X/Z segment counts matched.
-  const groundSeg = low ? 260 : phone ? 440 : 560;
+  const groundSeg = low ? 260 : phone ? 380 : 560;
   const terrain = new THREE.Mesh(buildGround(groundSeg, groundSeg), groundMat);
   terrain.frustumCulled = false;
   scene.add(terrain);
@@ -1592,9 +1262,14 @@ export async function createFlyover(
     center: false,
   });
   layBridges(scene);
-  addBuildings(scene);
 
-  const trees = scatterTrees(low ? 800 : phone ? 2800 : 4200);
+  const bundledEdits = await loadBundledBuildingEdits();
+  const localEdits = loadLocalBuildingEdits();
+  let sessionEdits = mergeBuildingEdits(bundledEdits, localEdits);
+  const buildings = createBuildingSystem(scene, sessionEdits);
+  addIdypark(scene);
+
+  const forest = scatterTrees(low ? 800 : phone ? 2800 : 4200);
   const pineMat = new THREE.MeshLambertMaterial({
     map: pineTex,
     alphaTest: 0.34,
@@ -1602,21 +1277,7 @@ export async function createFlyover(
     color: 0xe7f0dc,
   });
   const pine = pineGeometry();
-  const treeMesh = new THREE.InstancedMesh(pine, pineMat, Math.max(1, trees.length));
-  const dummy = new THREE.Object3D();
-  const tint = new THREE.Color();
-  trees.forEach((t, i) => {
-    dummy.position.set(t.x, t.y, t.z);
-    dummy.rotation.set(0, t.rot, 0);
-    dummy.scale.set(t.s * 0.92, t.s, t.s * 0.92);
-    dummy.updateMatrix();
-    treeMesh.setMatrixAt(i, dummy.matrix);
-    treeMesh.setColorAt(i, tint.setRGB(0.72 + t.hue * 0.2, 0.82 + t.hue * 0.1, 0.62));
-  });
-  treeMesh.instanceMatrix.needsUpdate = true;
-  if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
-  treeMesh.computeBoundingSphere();
-  scene.add(treeMesh);
+  const trees = createTreeSystem(scene, forest, pine, pineMat, sessionEdits.trees);
 
   const cloudTex = softTex();
   const cloudMat = new THREE.MeshBasicMaterial({
@@ -1823,6 +1484,56 @@ export async function createFlyover(
   let stopped = false;
   let smoothF = 0;
   let smoothS = 0;
+  let devMode = false;
+  let devLayer: DevLayer = "buildings";
+  let devTool: DevTool = "select";
+  let devTreeKind: DevTreeKind = "pine";
+  let draggingEdit = false;
+  let dragPointerId: number | null = null;
+  let dragMoved = false;
+  let dragUndoPushed = false;
+  const undoStack: BuildingEditsDoc[] = [];
+  const ndc = new THREE.Vector2();
+  const raycaster = new THREE.Raycaster();
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hitPoint = new THREE.Vector3();
+
+  function composeEdits(): BuildingEditsDoc {
+    const b = buildings.toEdits();
+    return { ...b, trees: trees.toEdits() };
+  }
+
+  function applySessionEdits(doc: BuildingEditsDoc): void {
+    buildings.setFromEdits(doc);
+    trees.setFromEdits(doc.trees);
+  }
+
+  function pushUndo(): void {
+    undoStack.push(cloneBuildingEdits(sessionEdits));
+    // Keep undo shallow — full edit docs, not per-frame geometry copies.
+    if (undoStack.length > 8) undoStack.shift();
+  }
+
+  function persistSession(): void {
+    sessionEdits = composeEdits();
+    saveLocalBuildingEdits(sessionEdits);
+    hooks.onDevSelection?.();
+  }
+
+  function groundAtClient(clientX: number, clientY: number): { x: number; z: number } | null {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return null;
+    ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(ndc, camera);
+    let y = terrainHeight(pos.x, pos.z);
+    for (let i = 0; i < 3; i++) {
+      groundPlane.constant = -y;
+      if (!raycaster.ray.intersectPlane(groundPlane, hitPoint)) return null;
+      y = terrainHeight(hitPoint.x, hitPoint.z);
+    }
+    return { x: hitPoint.x, z: hitPoint.z };
+  }
 
   function placeAt(wp: Waypoint, snap: boolean): void {
     const y = wp.y === 0 ? terrainHeight(wp.x, wp.z) + wp.hover : Math.max(wp.y, terrainHeight(wp.x, wp.z) + 5);
@@ -1929,7 +1640,7 @@ export async function createFlyover(
       zoom,
       heading: head.deg,
       headingText: head.text,
-      waypoint: spots[wpIndex]?.name ?? "Valley",
+      waypoint: devMode ? "Idypark" : (spots[wpIndex]?.name ?? "Valley"),
       tod,
       todLabel: LOOK[tod].label,
       muted: audio.muted,
@@ -2028,11 +1739,66 @@ export async function createFlyover(
     emitHud();
   }
 
+  function enterDevMode(): void {
+    engage();
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    looking.clear();
+    halt();
+    devMode = true;
+    devLayer = "buildings";
+    devTool = "select";
+    draggingEdit = false;
+    dragPointerId = null;
+    const view = idyparkDevView();
+    placeAt(
+      {
+        id: "idypark-dev",
+        name: "Idypark",
+        x: view.x,
+        y: view.y,
+        z: view.z,
+        lookX: view.lookX,
+        lookY: view.lookY,
+        lookZ: view.lookZ,
+        hover: view.hover,
+      },
+      false,
+    );
+    zoom = 1.35;
+    hooks.onDevChange?.(true);
+    hooks.onDevSelection?.();
+    emitHud();
+  }
+
+  function exitDevMode(): void {
+    if (!devMode) return;
+    devMode = false;
+    draggingEdit = false;
+    dragPointerId = null;
+    buildings.clearSelection();
+    trees.clearSelection();
+    buildings.flushUploads();
+    trees.flushUploads();
+    undoStack.length = 0;
+    // Leave a usable flight pitch instead of the overhead stare.
+    pitch = clamp(-0.22, -LIM, LIM);
+    zoom = 1;
+    halt();
+    hooks.onDevChange?.(false);
+    hooks.onDevSelection?.();
+    emitHud();
+  }
+
+  function notifySelection(): void {
+    hooks.onDevSelection?.();
+  }
+
   const looking = new Set<number>();
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
     keys.add(e.code);
     if (e.repeat) return;
+    if (devMode) return;
     if (e.code === "KeyN") next();
     if (e.code === "KeyL") cycleLight();
     if (e.code === "KeyM") toggleMute();
@@ -2041,41 +1807,130 @@ export async function createFlyover(
   const onBlur = () => keys.clear();
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
-    if (e.ctrlKey) {
+    if (e.ctrlKey || devMode) {
       zoom = clamp(zoom * Math.exp(-e.deltaY * 0.01), 0.5, 6);
       return;
     }
     nudgeCruise(-Math.sign(e.deltaY));
   };
   const onMouseMove = (e: MouseEvent) => {
+    if (devMode) return;
     if (document.pointerLockElement !== canvas) return;
     touch.lookX += e.movementX;
     touch.lookY += e.movementY;
   };
   const onPointerDown = (e: PointerEvent) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    looking.add(e.pointerId);
     engage();
+    if (devMode) {
+      const hit = groundAtClient(e.clientX, e.clientY);
+      if (!hit) return;
+      if (devTool === "add") {
+        pushUndo();
+        if (devLayer === "buildings") {
+          const slot = buildings.addAt(hit.x, hit.z);
+          if (slot < 0) {
+            undoStack.pop();
+            return;
+          }
+        } else {
+          const id = trees.addAt(hit.x, hit.z, devTreeKind);
+          if (!id) {
+            undoStack.pop();
+            return;
+          }
+        }
+        persistSession();
+        notifySelection();
+        return;
+      }
+      if (devLayer === "buildings") {
+        trees.clearSelection();
+        const slot = buildings.pickAt(hit.x, hit.z);
+        if (slot >= 0) {
+          buildings.selectSlot(slot);
+          draggingEdit = true;
+          dragMoved = false;
+          dragUndoPushed = false;
+          dragPointerId = e.pointerId;
+          canvas.setPointerCapture(e.pointerId);
+        } else {
+          buildings.clearSelection();
+        }
+      } else {
+        buildings.clearSelection();
+        const id = trees.pickAt(hit.x, hit.z);
+        if (id) {
+          trees.selectId(id);
+          draggingEdit = true;
+          dragMoved = false;
+          dragUndoPushed = false;
+          dragPointerId = e.pointerId;
+          canvas.setPointerCapture(e.pointerId);
+        } else {
+          trees.clearSelection();
+        }
+      }
+      notifySelection();
+      return;
+    }
+    looking.add(e.pointerId);
     if (e.pointerType === "mouse") {
       const lock = canvas.requestPointerLock();
       void lock?.catch(() => {});
     }
   };
   const onPointerMove = (e: PointerEvent) => {
+    if (devMode) {
+      if (!draggingEdit || dragPointerId !== e.pointerId) return;
+      const hit = groundAtClient(e.clientX, e.clientY);
+      if (!hit) return;
+      if (!dragUndoPushed) {
+        pushUndo();
+        dragUndoPushed = true;
+      }
+      dragMoved = true;
+      // Proxy-only update — no full InstancedMesh buffer upload while dragging.
+      if (devLayer === "buildings") buildings.moveSelected(hit.x, hit.z);
+      else trees.moveSelected(hit.x, hit.z);
+      return;
+    }
     if (pinching) return;
     if (document.pointerLockElement === canvas) return;
     if (!looking.has(e.pointerId)) return;
     touch.lookX += e.movementX;
     touch.lookY += e.movementY;
   };
-  const onPointerUp = (e: PointerEvent) => looking.delete(e.pointerId);
+  const onPointerUp = (e: PointerEvent) => {
+    if (devMode && dragPointerId === e.pointerId) {
+      draggingEdit = false;
+      dragPointerId = null;
+      if (dragMoved) {
+        if (devLayer === "buildings") buildings.commitSelected();
+        else trees.commitSelected();
+        persistSession();
+      } else if (dragUndoPushed) {
+        undoStack.pop();
+      }
+      dragMoved = false;
+      dragUndoPushed = false;
+      notifySelection();
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        /* already released */
+      }
+      return;
+    }
+    looking.delete(e.pointerId);
+  };
   const viewFingers = (list: TouchList) => {
     const out: Touch[] = [];
     for (let i = 0; i < list.length; i++) {
       const finger = list[i];
       if (!finger) continue;
       const el = finger.target as Element | null;
-      if (el?.closest("button, .stick, .pad")) continue;
+      if (el?.closest("button, .stick, .pad, .dev-panel, .dev-chip")) continue;
       out.push(finger);
     }
     return out;
@@ -2150,6 +2005,11 @@ export async function createFlyover(
   const ro = new ResizeObserver(resize);
   ro.observe(canvas);
 
+  window.__flyMem = {
+    buildingInstanceBytes: buildings.instanceBufferBytes + trees.instanceBufferBytes,
+    undoDepth: () => undoStack.length,
+    selected: () => buildings.getSelected()?.slot ?? -1,
+  };
   if (import.meta.env.DEV) {
     window.__controlsTest = {
       getYaw: () => yaw,
@@ -2170,8 +2030,8 @@ export async function createFlyover(
     const dt = Math.min(timer.getDelta(), 0.05);
     const elapsed = timer.getElapsed();
 
-    const mx = pinching ? 0 : touch.lookX;
-    const my = pinching ? 0 : touch.lookY;
+    const mx = pinching || devMode ? 0 : touch.lookX;
+    const my = pinching || devMode ? 0 : touch.lookY;
     touch.lookX = 0;
     touch.lookY = 0;
 
@@ -2184,6 +2044,15 @@ export async function createFlyover(
       pitch = blend.pitch0 + (blend.pitch1 - blend.pitch0) * u;
       vel.set(0, 0, 0);
       if (blend.t >= blend.dur) blend = null;
+    } else if (devMode) {
+      // Keep the overhead edit view steady; pan with the stick only.
+      forward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+      right.set(Math.cos(yaw), 0, -Math.sin(yaw));
+      const pan = 38;
+      pos.x += (touch.ax * right.x + touch.ay * forward.x) * pan * dt;
+      pos.z += (touch.ax * right.z + touch.ay * forward.z) * pan * dt;
+      if (touch.up !== 0) pos.y += touch.up * 28 * dt;
+      vel.set(0, 0, 0);
     } else {
       yaw -= mx * 0.0012;
       pitch = clamp(pitch - my * 0.00105, -LIM, LIM);
@@ -2345,6 +2214,10 @@ export async function createFlyover(
       window.removeEventListener("touchend", onTouchEnd);
       window.removeEventListener("touchcancel", onTouchEnd);
       canvas.removeEventListener("contextmenu", onContext);
+      buildings.dispose();
+      trees.dispose();
+      pine.dispose();
+      pineMat.dispose();
       audio.dispose();
       satTex.dispose();
       rockTex.dispose();
@@ -2361,6 +2234,7 @@ export async function createFlyover(
       });
       renderer.dispose();
       if (import.meta.env.DEV && window.__controlsTest) delete window.__controlsTest;
+      delete window.__flyMem;
     },
     engage,
     next,
@@ -2371,11 +2245,108 @@ export async function createFlyover(
     toggleMute,
     nudgeCruise,
     halt,
+    enterDevMode,
+    exitDevMode,
+    isDevMode: () => devMode,
+    setDevLayer(layer) {
+      if (devLayer === layer) return;
+      buildings.clearSelection();
+      trees.clearSelection();
+      devLayer = layer;
+      notifySelection();
+    },
+    getDevLayer: () => devLayer,
+    setDevTool(tool) {
+      devTool = tool;
+    },
+    getDevTool: () => devTool,
+    setDevTreeKind(kind) {
+      devTreeKind = kind;
+      const t = trees.getSelected();
+      if (t && t.kind !== kind) {
+        pushUndo();
+        trees.setSelectedKind(kind);
+        persistSession();
+      }
+      notifySelection();
+    },
+    getDevTreeKind: () => devTreeKind,
+    rotateSelected(deltaRad) {
+      if (devLayer === "buildings") {
+        if (!buildings.getSelected()) return;
+        pushUndo();
+        buildings.rotateSelected(deltaRad);
+      } else {
+        if (!trees.getSelected()) return;
+        pushUndo();
+        trees.rotateSelected(deltaRad);
+      }
+      persistSession();
+    },
+    resizeSelected(dw, dd, dh) {
+      if (devLayer === "buildings") {
+        if (!buildings.getSelected()) return;
+        pushUndo();
+        buildings.resizeSelected(dw, dd, dh);
+      } else {
+        if (!trees.getSelected()) return;
+        pushUndo();
+        trees.resizeSelected(dh !== 0 ? dh : dw);
+      }
+      persistSession();
+    },
+    deleteSelected() {
+      if (devLayer === "buildings") {
+        if (!buildings.getSelected()) return;
+        pushUndo();
+        buildings.deleteSelected();
+      } else {
+        if (!trees.getSelected()) return;
+        pushUndo();
+        trees.deleteSelected();
+      }
+      persistSession();
+    },
+    undoDevEdit() {
+      const prev = undoStack.pop();
+      if (!prev) return;
+      sessionEdits = prev;
+      applySessionEdits(sessionEdits);
+      saveLocalBuildingEdits(sessionEdits);
+      notifySelection();
+    },
+    resetBuildingEdits() {
+      pushUndo();
+      clearLocalBuildingEdits();
+      sessionEdits = cloneBuildingEdits(bundledEdits);
+      applySessionEdits(sessionEdits);
+      buildings.clearSelection();
+      trees.clearSelection();
+      notifySelection();
+    },
+    exportBuildingEdits() {
+      return exportBuildingEditsJson(composeEdits());
+    },
+    getSelectedBuilding() {
+      const b = buildings.getSelected();
+      if (!b) return null;
+      return { slot: b.slot, x: b.x, z: b.z, w: b.w, d: b.d, angle: b.angle, h: b.h };
+    },
+    getSelectedTree() {
+      const t = trees.getSelected();
+      if (!t) return null;
+      return { id: t.id, x: t.x, z: t.z, s: t.s, kind: t.kind };
+    },
   };
 }
 
 declare global {
   interface Window {
+    __flyMem?: {
+      buildingInstanceBytes: number;
+      undoDepth: () => number;
+      selected: () => number;
+    };
     __flyReady?: boolean;
     __controlsTest?: {
       getYaw: () => number;
