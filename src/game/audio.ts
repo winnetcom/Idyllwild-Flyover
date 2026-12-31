@@ -15,7 +15,7 @@ export class ValleyAudio {
   private build(): void {
     const ctx = new AudioContext();
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : 0.2;
+    master.gain.value = this.muted ? 0 : 0.13;
     master.connect(ctx.destination);
 
     const seconds = 2;
@@ -74,7 +74,7 @@ export class ValleyAudio {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (!this.master || !this.ctx) return;
-    this.master.gain.setTargetAtTime(muted ? 0 : 0.2, this.ctx.currentTime, 0.06);
+    this.master.gain.setTargetAtTime(muted ? 0 : 0.13, this.ctx.currentTime, 0.06);
   }
 
   update(speed: number, fallDistance: number): void {

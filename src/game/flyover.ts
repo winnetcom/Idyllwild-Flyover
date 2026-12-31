@@ -1281,7 +1281,7 @@ function buildDrone(): { root: THREE.Group; rotors: THREE.Group[] } {
     root.add(hub);
     rotors.push(hub);
   }
-  root.scale.setScalar(0.41);
+  root.scale.setScalar(0.205);
   root.position.set(0, -0.08, 0.02);
   return { root, rotors };
 }
