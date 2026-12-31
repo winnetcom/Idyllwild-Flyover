@@ -18,6 +18,7 @@ import {
 } from "@/game/building-edits";
 import { createBuildingSystem } from "@/game/buildings";
 import { addIdypark } from "@/game/idypark";
+import { addMountainStation, setTramStationElev } from "@/game/mountain-station";
 import { addSummitSign } from "@/game/summit-sign";
 import {
   FALLS,
@@ -29,6 +30,7 @@ import {
   TRAILS,
   TRAILS_WIDE,
   BRIDGES,
+  TRAM_STATION_META,
   WAYPOINTS,
   WORLD,
   constrainFlight,
@@ -1425,10 +1427,10 @@ export async function createFlyover(
     fragmentShader: GROUND_FRAG,
     side: THREE.DoubleSide,
   });
-  // Extended tile ~13.1 × 8.9 km. Desktop keeps ~similar cell size on the long axis;
-  // phone holds vertex count near today's (PR #6 OOM fix) with a coarser NS grid.
-  const groundSegX = low ? 240 : phone ? 340 : 720;
-  const groundSegZ = low ? 260 : phone ? 360 : 560;
+  // Extended tile ~13.1 × 12.3 km. Desktop keeps ~similar cell size on the long axis;
+  // phone holds vertex count at/below PR #15 (east extension) with a coarser grid.
+  const groundSegX = low ? 220 : phone ? 300 : 720;
+  const groundSegZ = low ? 240 : phone ? 320 : 640;
   const terrain = new THREE.Mesh(buildGround(groundSegX, groundSegZ), groundMat);
   terrain.frustumCulled = false;
   scene.add(terrain);
@@ -1512,6 +1514,10 @@ export async function createFlyover(
   const buildings = createBuildingSystem(scene, sessionEdits);
   addIdypark(scene);
   addSummitSign(scene);
+  if (TRAM_STATION_META) {
+    setTramStationElev(TRAM_STATION_META.elevM, TRAM_STATION_META.elevFt);
+  }
+  addMountainStation(scene);
 
   const forest = scatterTrees(low ? 800 : phone ? 2800 : 4200);
   const pineMat = new THREE.MeshLambertMaterial({

@@ -66,6 +66,12 @@ type Meta = {
   river: RiverPoint[];
   falls: FallSpan[];
   labels: LabelPoint[];
+  tramMountainStation?: {
+    elevM: number;
+    elevFt: number;
+    x: number;
+    z: number;
+  };
 };
 
 export type PathPoint = { x: number; z: number };
@@ -78,7 +84,7 @@ export type PavingData = {
   service: PathPoint[][];
 };
 
-export const WORLD = { xMin: -9113, xMax: 4000, zMin: -4443, zMax: 4443 };
+export const WORLD = { xMin: -9113, xMax: 4000, zMin: -7868, zMax: 4443 };
 
 export let WAYPOINTS: Waypoint[] = [];
 export let RIVER: RiverPoint[] = [];
@@ -91,6 +97,9 @@ export let TRAILS_WIDE: PathPoint[][] = [];
 export let BRIDGES: BridgeSpan[] = [];
 export let BUILDINGS: BuildingFootprint[] = [];
 export let PAVING: PavingData = { parking: [], driveways: [], aisles: [], service: [] };
+/** DEM-backed tram Mountain Station elev from meta (set on load). */
+export let TRAM_STATION_META: { elevM: number; elevFt: number; x: number; z: number } | null =
+  null;
 
 let heights: Float32Array | null = null;
 let meta: Meta | null = null;
@@ -158,6 +167,21 @@ export async function loadTerrain(): Promise<void> {
   BRIDGES = [];
   BUILDINGS = [];
   PAVING = { parking: [], driveways: [], aisles: [], service: [] };
+  TRAM_STATION_META = null;
+  if (
+    meta.tramMountainStation &&
+    typeof meta.tramMountainStation.elevM === "number" &&
+    typeof meta.tramMountainStation.elevFt === "number" &&
+    typeof meta.tramMountainStation.x === "number" &&
+    typeof meta.tramMountainStation.z === "number"
+  ) {
+    TRAM_STATION_META = {
+      elevM: meta.tramMountainStation.elevM,
+      elevFt: meta.tramMountainStation.elevFt,
+      x: meta.tramMountainStation.x,
+      z: meta.tramMountainStation.z,
+    };
+  }
   buildingCells = null;
   if (routeRes.ok) {
     const routes = (await routeRes.json()) as {
