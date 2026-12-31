@@ -18,6 +18,7 @@ import {
 } from "@/game/building-edits";
 import { createBuildingSystem } from "@/game/buildings";
 import { addIdypark } from "@/game/idypark";
+import { addSummitSign } from "@/game/summit-sign";
 import {
   FALLS,
   LABELS,
@@ -72,7 +73,8 @@ const LOOK = {
     ground: "#6a5340",
     fill: "#d7e4f2",
     fog: "#efd0ae",
-    density: 0.000042,
+    // Slightly thinner so San Jacinto (~8–9 km north) stays readable from the village.
+    density: 0.000034,
     hemiSky: "#f6dcc0",
     hemiGround: "#3d4a30",
     hemi: 0.55,
@@ -88,7 +90,7 @@ const LOOK = {
     ground: "#7d8c86",
     fill: "#e7f1f8",
     fog: "#d5e2ea",
-    density: 0.00005,
+    density: 0.00004,
     hemiSky: "#d5e6f5",
     hemiGround: "#4a5a40",
     hemi: 0.7,
@@ -104,7 +106,7 @@ const LOOK = {
     ground: "#2a241c",
     fill: "#8aa0c0",
     fog: "#3a4558",
-    density: 0.00008,
+    density: 0.000065,
     hemiSky: "#6a4038",
     hemiGround: "#141810",
     hemi: 0.34,
@@ -1339,7 +1341,8 @@ export async function createFlyover(
   }
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(64, 1, 0.8, 52000);
+  // Far plane covers the extended north edge (~9 km from village to summit).
+  const camera = new THREE.PerspectiveCamera(64, 1, 0.8, 64000);
   const rig = new THREE.Group();
   const bankPivot = new THREE.Group();
   rig.add(bankPivot);
@@ -1366,7 +1369,7 @@ export async function createFlyover(
   const zenithCol = new THREE.Color("#1d4f86");
   const hemiSkyCol = new THREE.Color("#f6dcc0");
   const hemiGroundCol = new THREE.Color("#3d4a30");
-  let fogDensity = 0.000042;
+  let fogDensity = 0.000034;
   let exposure = 1.05;
 
   const hemi = new THREE.HemisphereLight(hemiSkyCol, hemiGroundCol, 0.55);
@@ -1422,9 +1425,11 @@ export async function createFlyover(
     fragmentShader: GROUND_FRAG,
     side: THREE.DoubleSide,
   });
-  // Nearly square 8.0 × 8.9 km Idyllwild tile — keep X/Z segment counts matched.
-  const groundSeg = low ? 260 : phone ? 380 : 560;
-  const terrain = new THREE.Mesh(buildGround(groundSeg, groundSeg), groundMat);
+  // Extended tile ~13.1 × 8.9 km. Desktop keeps ~similar cell size on the long axis;
+  // phone holds vertex count near today's (PR #6 OOM fix) with a coarser NS grid.
+  const groundSegX = low ? 240 : phone ? 340 : 720;
+  const groundSegZ = low ? 260 : phone ? 360 : 560;
+  const terrain = new THREE.Mesh(buildGround(groundSegX, groundSegZ), groundMat);
   terrain.frustumCulled = false;
   scene.add(terrain);
 
@@ -1506,6 +1511,7 @@ export async function createFlyover(
   sessionEdits.places = bundledEdits.places.map((p) => cloneSavedPlace(p));
   const buildings = createBuildingSystem(scene, sessionEdits);
   addIdypark(scene);
+  addSummitSign(scene);
 
   const forest = scatterTrees(low ? 800 : phone ? 2800 : 4200);
   const pineMat = new THREE.MeshLambertMaterial({
@@ -1559,7 +1565,7 @@ export async function createFlyover(
     depthWrite: false,
     depthTest: false,
   });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(30000, 28, 18), skyMat);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(36000, 28, 18), skyMat);
   sky.frustumCulled = false;
   sky.renderOrder = -10;
   scene.add(sky);
