@@ -650,6 +650,12 @@
   letter-spacing: 0.03em;
   text-transform: uppercase;
 }
+.dev-row button.dev-send {
+  font-size: 0.48rem;
+  line-height: 1.05;
+  white-space: normal;
+  padding: 0.1rem 0.12rem;
+}
 .dev-row button[data-on="true"] {
   color: var(--color-gold);
   border-color: color-mix(in srgb, var(--color-gold) 55%, var(--color-ridge));

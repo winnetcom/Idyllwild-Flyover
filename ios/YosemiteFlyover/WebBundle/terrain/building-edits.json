@@ -1,7 +1,9 @@
 {
   "version": 1,
   "overrides": {},
-  "deleted": [236],
+  "deleted": [
+    236
+  ],
   "added": [
     {
       "x": 72.45,
@@ -23,7 +25,7 @@
       "x": 62.13,
       "z": 442.7,
       "w": 7.18,
-      "d": 10.0,
+      "d": 10,
       "angle": 2.022,
       "h": 4.8,
       "kind": "canopy"
@@ -33,5 +35,6 @@
     "overrides": {},
     "deleted": [],
     "added": []
-  }
+  },
+  "places": []
 }

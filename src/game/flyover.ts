@@ -3,12 +3,18 @@ import { ValleyAudio } from "@/game/audio";
 import {
   clearLocalBuildingEdits,
   cloneBuildingEdits,
+  cloneSavedPlace,
   exportBuildingEditsJson,
+  formatEditsFilename,
   loadBundledBuildingEdits,
   loadLocalBuildingEdits,
-  mergeBuildingEdits,
+  newEditsRev,
+  normalizeSavedPlace,
+  resolveSessionBuildingEdits,
   saveLocalBuildingEdits,
+  toPublishableBuildingEdits,
   type BuildingEditsDoc,
+  type SavedPlace,
 } from "@/game/building-edits";
 import { createBuildingSystem } from "@/game/buildings";
 import { addIdypark } from "@/game/idypark";
@@ -337,6 +343,8 @@ const noop: FlyoverApi = {
   undoDevEdit() {},
   resetBuildingEdits() {},
   exportBuildingEdits: () => "{}\n",
+  getSendEditsFilename: () => "idyllwild-edits.json",
+  markEditsSent() {},
   getSelectedBuilding: () => null,
   getSelectedTree: () => null,
 };
@@ -1491,7 +1499,11 @@ export async function createFlyover(
 
   const bundledEdits = await loadBundledBuildingEdits();
   const localEdits = loadLocalBuildingEdits();
-  let sessionEdits = mergeBuildingEdits(bundledEdits, localEdits);
+  const resolved = resolveSessionBuildingEdits(bundledEdits, localEdits);
+  if (resolved.clearLocal) clearLocalBuildingEdits();
+  let sessionEdits = resolved.session;
+  // Places are stored separately; keep session.places aligned with the bundle.
+  sessionEdits.places = bundledEdits.places.map((p) => cloneSavedPlace(p));
   const buildings = createBuildingSystem(scene, sessionEdits);
   addIdypark(scene);
 
@@ -1733,7 +1745,15 @@ export async function createFlyover(
 
   function composeEdits(): BuildingEditsDoc {
     const b = buildings.toEdits();
-    return { ...b, trees: trees.toEdits() };
+    const doc: BuildingEditsDoc = {
+      ...b,
+      trees: trees.toEdits(),
+      places: sessionEdits.places.map((p) => cloneSavedPlace(p)),
+    };
+    if (sessionEdits.rev) doc.rev = sessionEdits.rev;
+    if (sessionEdits.exportedAt) doc.exportedAt = sessionEdits.exportedAt;
+    if (sessionEdits.dirty) doc.dirty = true;
+    return doc;
   }
 
   function applySessionEdits(doc: BuildingEditsDoc): void {
@@ -1749,6 +1769,7 @@ export async function createFlyover(
 
   function persistSession(): void {
     sessionEdits = composeEdits();
+    sessionEdits.dirty = true;
     saveLocalBuildingEdits(sessionEdits);
     hooks.onDevSelection?.();
   }
@@ -1807,16 +1828,41 @@ export async function createFlyover(
   }
 
   const PLACE_KEY = "yosemite-flyover-places";
-  type Spot = Waypoint & { saved?: boolean; zoom?: number };
+  type Spot = Waypoint & { saved?: boolean; zoom?: number; published?: boolean };
   const spots: Spot[] = WAYPOINTS.map((w) => ({ ...w }));
+  const waypointIds = new Set(WAYPOINTS.map((w) => w.id));
+  const bundledPlaceIds = new Set<string>();
+  for (const p of bundledEdits.places) {
+    if (waypointIds.has(p.id) || bundledPlaceIds.has(p.id)) continue;
+    bundledPlaceIds.add(p.id);
+    spots.push({ ...cloneSavedPlace(p), published: true });
+  }
   try {
     const raw = localStorage.getItem(PLACE_KEY);
     const list = raw ? (JSON.parse(raw) as Spot[]) : [];
     if (Array.isArray(list)) {
+      let trimmed = false;
+      const kept: Spot[] = [];
       for (const s of list) {
         if (!s || typeof s.id !== "string" || typeof s.name !== "string") continue;
         if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.z)) continue;
+        // Published bundle already has this place — drop the local duplicate.
+        if (waypointIds.has(s.id) || bundledPlaceIds.has(s.id)) {
+          trimmed = true;
+          continue;
+        }
+        kept.push(s);
         spots.push({ ...s, saved: true });
+      }
+      if (trimmed) {
+        try {
+          localStorage.setItem(
+            PLACE_KEY,
+            JSON.stringify(kept.map(({ saved: _s, published: _p, ...rest }) => rest)),
+          );
+        } catch {
+          /* ignore */
+        }
       }
     }
   } catch {
@@ -1824,8 +1870,40 @@ export async function createFlyover(
   }
 
   function persistSpots(): void {
-    const saved = spots.filter((s) => s.saved).map(({ saved: _saved, ...rest }) => rest);
+    const saved = spots
+      .filter((s) => s.saved)
+      .map(({ saved: _saved, published: _published, ...rest }) => rest);
     localStorage.setItem(PLACE_KEY, JSON.stringify(saved));
+  }
+
+  function collectExportPlaces(): SavedPlace[] {
+    const out: SavedPlace[] = [];
+    const seen = new Set<string>();
+    for (const p of sessionEdits.places) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push(cloneSavedPlace(p));
+    }
+    for (const s of spots) {
+      if (!s.saved) continue;
+      if (seen.has(s.id)) continue;
+      const place = normalizeSavedPlace(s);
+      if (!place) continue;
+      seen.add(place.id);
+      out.push(place);
+    }
+    return out;
+  }
+
+  let lastSendDoc: BuildingEditsDoc | null = null;
+
+  function buildSendDoc(): BuildingEditsDoc {
+    const base = composeEdits();
+    lastSendDoc = toPublishableBuildingEdits(base, collectExportPlaces(), {
+      rev: newEditsRev(),
+      exportedAt: new Date().toISOString(),
+    });
+    return lastSendDoc;
   }
 
   function publishPlaces(): void {
@@ -2573,13 +2651,29 @@ export async function createFlyover(
       pushUndo();
       clearLocalBuildingEdits();
       sessionEdits = cloneBuildingEdits(bundledEdits);
+      sessionEdits.places = bundledEdits.places.map((p) => cloneSavedPlace(p));
       applySessionEdits(sessionEdits);
       buildings.clearSelection();
       trees.clearSelection();
       notifySelection();
     },
     exportBuildingEdits() {
-      return exportBuildingEditsJson(composeEdits());
+      return exportBuildingEditsJson(buildSendDoc());
+    },
+    getSendEditsFilename() {
+      return formatEditsFilename();
+    },
+    markEditsSent() {
+      const sent = lastSendDoc ?? buildSendDoc();
+      sessionEdits = {
+        ...composeEdits(),
+        rev: sent.rev,
+        exportedAt: sent.exportedAt,
+        places: sessionEdits.places.map((p) => cloneSavedPlace(p)),
+        dirty: false,
+      };
+      // Persist the sent rev without dirty so a matching published rev can clear.
+      saveLocalBuildingEdits(sessionEdits);
     },
     getSelectedBuilding() {
       const b = buildings.getSelected();

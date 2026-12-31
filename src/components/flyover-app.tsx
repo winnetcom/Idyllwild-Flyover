@@ -198,18 +198,56 @@ export function FlyoverApp() {
     if (Math.hypot(touch.ax, touch.ay) < 0.28) placeKnob(0, 0);
   }
 
-  async function onExport() {
+  async function onSendToApp() {
     const api = apiRef.current;
     if (!api) return;
     const text = api.exportBuildingEdits();
+    const filename = api.getSendEditsFilename();
+    const note = (msg: string) => {
+      setDevNote(msg);
+      window.setTimeout(() => setDevNote(null), 1800);
+    };
+    const markSent = () => {
+      api.markEditsSent();
+    };
+
+    try {
+      const file = new File([text], filename, { type: "application/json" });
+      const nav = navigator as Navigator & {
+        canShare?: (data: ShareData) => boolean;
+      };
+      if (typeof nav.share === "function" && typeof nav.canShare === "function") {
+        const withFiles = { files: [file], title: "Idyllwild edits" } as ShareData;
+        if (nav.canShare(withFiles)) {
+          await nav.share(withFiles);
+          setExportText(null);
+          markSent();
+          note("Ready to send");
+          return;
+        }
+      }
+      if (typeof navigator.share === "function") {
+        await navigator.share({ title: "Idyllwild edits", text });
+        setExportText(null);
+        markSent();
+        note("Ready to send");
+        return;
+      }
+    } catch (err) {
+      // AbortError = user dismissed the sheet; don't fall through to clipboard.
+      if (err && typeof err === "object" && "name" in err && (err as { name: string }).name === "AbortError") {
+        return;
+      }
+    }
+
     try {
       await navigator.clipboard.writeText(text);
       setExportText(null);
-      setDevNote("Edits copied");
-      window.setTimeout(() => setDevNote(null), 1600);
+      markSent();
+      note("Copied");
     } catch {
       setExportText(text);
-      setDevNote("Copy failed — select text below");
+      note("Copy failed — select text below");
     }
   }
 
@@ -485,8 +523,8 @@ export function FlyoverApp() {
                 <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
                   Undo
                 </button>
-                <button type="button" onClick={() => void onExport()}>
-                  Export
+                <button type="button" className="dev-send" onClick={() => void onSendToApp()}>
+                  Send to app
                 </button>
                 <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.deleteSelected()}>
                   Delete
@@ -507,8 +545,8 @@ export function FlyoverApp() {
                 <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
                   Undo
                 </button>
-                <button type="button" onClick={() => void onExport()}>
-                  Export
+                <button type="button" className="dev-send" onClick={() => void onSendToApp()}>
+                  Send to app
                 </button>
                 <button
                   type="button"

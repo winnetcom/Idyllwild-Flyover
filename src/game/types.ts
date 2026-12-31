@@ -85,7 +85,12 @@ export type FlyoverApi = {
   deleteSelected: () => void;
   undoDevEdit: () => void;
   resetBuildingEdits: () => void;
+  /** Pack buildings + trees + saved places for Send to app / clipboard. */
   exportBuildingEdits: () => string;
+  /** Filename for the Send to app share file (idyllwild-edits-…). */
+  getSendEditsFilename: () => string;
+  /** Mark local edits dirty=false with the sent rev so later edits stay until republish. */
+  markEditsSent: () => void;
   getSelectedBuilding: () => DevBuildingSnapshot;
   getSelectedTree: () => DevTreeSnapshot;
 };
