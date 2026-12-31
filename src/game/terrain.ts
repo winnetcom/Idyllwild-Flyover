@@ -68,6 +68,13 @@ type Meta = {
 
 export type PathPoint = { x: number; z: number };
 export type BridgeSpan = { id: string; name: string; x: number; z: number; px: number; pz: number };
+/** Pre-baked OSM parking polygons + driveway/aisle/service polylines (world x/z). */
+export type PavingData = {
+  parking: PathPoint[][];
+  driveways: PathPoint[][];
+  aisles: PathPoint[][];
+  service: PathPoint[][];
+};
 
 export const WORLD = { xMin: -4000, xMax: 4000, zMin: -4443, zMax: 4443 };
 
@@ -81,6 +88,7 @@ export let TRAILS: PathPoint[][] = [];
 export let TRAILS_WIDE: PathPoint[][] = [];
 export let BRIDGES: BridgeSpan[] = [];
 export let BUILDINGS: BuildingFootprint[] = [];
+export let PAVING: PavingData = { parking: [], driveways: [], aisles: [], service: [] };
 
 let heights: Float32Array | null = null;
 let meta: Meta | null = null;
@@ -88,13 +96,33 @@ let meta: Meta | null = null;
 let buildingCells: Map<string, number[]> | null = null;
 const BUILDING_CELL = 48;
 
+function parseXzPairs(raw: unknown): PathPoint[][] {
+  if (!Array.isArray(raw)) return [];
+  const out: PathPoint[][] = [];
+  for (const line of raw) {
+    if (!Array.isArray(line) || line.length < 2) continue;
+    const pts: PathPoint[] = [];
+    for (const p of line) {
+      if (!Array.isArray(p) || p.length < 2) continue;
+      const x = p[0];
+      const z = p[1];
+      if (typeof x !== "number" || typeof z !== "number") continue;
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      pts.push({ x, z });
+    }
+    if (pts.length >= 2) out.push(pts);
+  }
+  return out;
+}
+
 export async function loadTerrain(): Promise<void> {
-  const [metaRes, elevRes, routeRes, buildingRes, roadLabelRes] = await Promise.all([
+  const [metaRes, elevRes, routeRes, buildingRes, roadLabelRes, pavingRes] = await Promise.all([
     fetch("/terrain/meta.json"),
     fetch("/terrain/elev.bin"),
     fetch("/terrain/routes.json"),
     fetch("/terrain/buildings.json"),
     fetch("/terrain/road-labels.json"),
+    fetch("/terrain/paving.json"),
   ]);
   if (!metaRes.ok || !elevRes.ok) throw new Error("terrain");
   meta = (await metaRes.json()) as Meta;
@@ -126,6 +154,7 @@ export async function loadTerrain(): Promise<void> {
   TRAILS_WIDE = [];
   BRIDGES = [];
   BUILDINGS = [];
+  PAVING = { parking: [], driveways: [], aisles: [], service: [] };
   buildingCells = null;
   if (routeRes.ok) {
     const routes = (await routeRes.json()) as {
@@ -168,6 +197,20 @@ export async function loadTerrain(): Promise<void> {
       out.push({ name: row.name, rank: row.rank | 0, x: row.x, z: row.z });
     }
     ROAD_LABELS = out;
+  }
+  if (pavingRes.ok) {
+    const payload = (await pavingRes.json()) as {
+      parking?: unknown;
+      driveways?: unknown;
+      aisles?: unknown;
+      service?: unknown;
+    };
+    PAVING = {
+      parking: parseXzPairs(payload.parking),
+      driveways: parseXzPairs(payload.driveways),
+      aisles: parseXzPairs(payload.aisles),
+      service: parseXzPairs(payload.service),
+    };
   }
 }
 
