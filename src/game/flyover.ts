@@ -15,6 +15,7 @@ import { addIdypark } from "@/game/idypark";
 import {
   FALLS,
   LABELS,
+  PAVING,
   RIVER,
   ROAD_LABELS,
   ROADS,
@@ -31,6 +32,7 @@ import {
   scatterTrees,
   slopeAt,
   terrainHeight,
+  type PathPoint,
   type RoadLabelPoint,
   type Waypoint,
 } from "@/game/terrain";
@@ -693,6 +695,211 @@ function gradePath(
   return { surface: geo, skirt };
 }
 
+/** Concatenate BufferGeometries into one draw-call mesh (disposes inputs). */
+function mergeGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
+  if (geos.length === 0) return null;
+  let vertCount = 0;
+  let indexCount = 0;
+  for (const g of geos) {
+    const pos = g.getAttribute("position");
+    if (!pos) continue;
+    vertCount += pos.count;
+    const idx = g.getIndex();
+    indexCount += idx ? idx.count : 0;
+  }
+  if (vertCount === 0 || indexCount === 0) {
+    for (const g of geos) g.dispose();
+    return null;
+  }
+  const posOut = new Float32Array(vertCount * 3);
+  const idxOut = new Uint32Array(indexCount);
+  let vBase = 0;
+  let iBase = 0;
+  for (const g of geos) {
+    const pos = g.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!pos) {
+      g.dispose();
+      continue;
+    }
+    const arr = pos.array as ArrayLike<number>;
+    for (let i = 0; i < pos.count * 3; i++) posOut[vBase * 3 + i] = arr[i]!;
+    const idx = g.getIndex();
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) idxOut[iBase + i] = idx.getX(i) + vBase;
+      iBase += idx.count;
+    }
+    vBase += pos.count;
+    g.dispose();
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(posOut, 3));
+  geo.setIndex(new THREE.BufferAttribute(idxOut, 1));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Subdivide a triangle in xz until edges are short enough to follow terrain. */
+function subdivideTri(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  maxEdge: number,
+  out: number[],
+  lift: number,
+  depth: number,
+): void {
+  const ab = Math.hypot(bx - ax, bz - az);
+  const bc = Math.hypot(cx - bx, cz - bz);
+  const ca = Math.hypot(ax - cx, az - cz);
+  if (depth > 5 || (ab <= maxEdge && bc <= maxEdge && ca <= maxEdge)) {
+    const ay = boundHeight(ax, az) + lift;
+    const by = boundHeight(bx, bz) + lift;
+    const cy = boundHeight(cx, cz) + lift;
+    out.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    return;
+  }
+  // Split the longest edge.
+  if (ab >= bc && ab >= ca) {
+    const mx = (ax + bx) * 0.5;
+    const mz = (az + bz) * 0.5;
+    subdivideTri(ax, az, mx, mz, cx, cz, maxEdge, out, lift, depth + 1);
+    subdivideTri(mx, mz, bx, bz, cx, cz, maxEdge, out, lift, depth + 1);
+  } else if (bc >= ca) {
+    const mx = (bx + cx) * 0.5;
+    const mz = (bz + cz) * 0.5;
+    subdivideTri(ax, az, bx, bz, mx, mz, maxEdge, out, lift, depth + 1);
+    subdivideTri(ax, az, mx, mz, cx, cz, maxEdge, out, lift, depth + 1);
+  } else {
+    const mx = (cx + ax) * 0.5;
+    const mz = (cz + az) * 0.5;
+    subdivideTri(ax, az, bx, bz, mx, mz, maxEdge, out, lift, depth + 1);
+    subdivideTri(mx, mz, bx, bz, cx, cz, maxEdge, out, lift, depth + 1);
+  }
+}
+
+function parkingPatchGeometry(ring: PathPoint[], lift: number, maxEdge: number): THREE.BufferGeometry | null {
+  if (ring.length < 3) return null;
+  const contour: THREE.Vector2[] = [];
+  for (const p of ring) {
+    if (!inWorld(p.x, p.z, 0)) continue;
+    const last = contour[contour.length - 1];
+    if (last && last.x === p.x && last.y === p.z) continue;
+    contour.push(new THREE.Vector2(p.x, p.z));
+  }
+  if (contour.length < 3) return null;
+  const first = contour[0]!;
+  const last = contour[contour.length - 1]!;
+  if (first.x === last.x && first.y === last.y) contour.pop();
+  if (contour.length < 3) return null;
+  let faces: number[][];
+  try {
+    faces = THREE.ShapeUtils.triangulateShape(contour, []);
+  } catch {
+    return null;
+  }
+  if (!faces || faces.length === 0) return null;
+  const verts: number[] = [];
+  const idx: number[] = [];
+  for (const face of faces) {
+    const ia = face[0]!;
+    const ib = face[1]!;
+    const ic = face[2]!;
+    const a = contour[ia]!;
+    const b = contour[ib]!;
+    const c = contour[ic]!;
+    const batch: number[] = [];
+    subdivideTri(a.x, a.y, b.x, b.y, c.x, c.y, maxEdge, batch, lift, 0);
+    for (let i = 0; i < batch.length; i += 9) {
+      const base = verts.length / 3;
+      verts.push(
+        batch[i]!,
+        batch[i + 1]!,
+        batch[i + 2]!,
+        batch[i + 3]!,
+        batch[i + 4]!,
+        batch[i + 5]!,
+        batch[i + 6]!,
+        batch[i + 7]!,
+        batch[i + 8]!,
+      );
+      idx.push(base, base + 1, base + 2);
+    }
+  }
+  if (verts.length === 0) return null;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+  geo.setIndex(idx);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Flat asphalt parking patches — one merged mesh. */
+function layParkingLots(scene: THREE.Scene, rings: PathPoint[][], phone: boolean): void {
+  const lift = 0.38;
+  const maxEdge = phone ? 22 : 12;
+  const geos: THREE.BufferGeometry[] = [];
+  for (const ring of rings) {
+    const g = parkingPatchGeometry(ring, lift, maxEdge);
+    if (g) geos.push(g);
+  }
+  const merged = mergeGeometries(geos);
+  if (!merged) return;
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x4a4742,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 1;
+  scene.add(mesh);
+}
+
+/** Narrow driveway / aisle / service ribbons — one merged mesh, lighter than main roads. */
+function layPavingRibbons(
+  scene: THREE.Scene,
+  bundles: { lines: PathPoint[][]; half: number }[],
+  phone: boolean,
+): void {
+  const geos: THREE.BufferGeometry[] = [];
+  const opts = {
+    step: phone ? 16 : 12,
+    smooth: 1,
+    cross: 0.08,
+    grade: 0.18,
+    skirt: false,
+    deck: false,
+    clear: true,
+    center: false,
+  };
+  for (const bundle of bundles) {
+    for (const line of clipLinesToWorld(bundle.lines)) {
+      if (line.length < 2) continue;
+      const graded = gradePath(line, bundle.half, 0.4, opts);
+      geos.push(graded.surface);
+      if (graded.skirt) graded.skirt.dispose();
+    }
+  }
+  const merged = mergeGeometries(geos);
+  if (!merged) return;
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x5e5a54,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  scene.add(mesh);
+}
+
 function layRibbon(
   scene: THREE.Scene,
   lines: { x: number; z: number }[][],
@@ -1229,6 +1436,17 @@ export async function createFlyover(
     clear: true,
     center: true,
   });
+  // OSM parking lots + driveways/aisles/service — 2 draw calls, draped on terrain.
+  layParkingLots(scene, PAVING.parking, phone);
+  layPavingRibbons(
+    scene,
+    [
+      { lines: PAVING.driveways, half: 1.5 },
+      { lines: PAVING.aisles, half: 2.2 },
+      { lines: PAVING.service, half: 2.4 },
+    ],
+    phone,
+  );
   // Single-track mountain trails (~2.0 m).
   layRibbon(scene, TRAILS, 0x8e6e4b, 0x5e4730, 1.0, 0.42, {
     step: 12,
