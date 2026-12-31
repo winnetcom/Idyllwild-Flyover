@@ -60,6 +60,7 @@ export function FlyoverApp() {
   const [selectedTree, setSelectedTree] = useState<DevTreeSnapshot>(null);
   const [exportText, setExportText] = useState<string | null>(null);
   const [devNote, setDevNote] = useState<string | null>(null);
+  const [devPanelCollapsed, setDevPanelCollapsed] = useState(false);
 
   function refreshDevSelection() {
     const api = apiRef.current;
@@ -99,6 +100,7 @@ export function FlyoverApp() {
             setSelectedTree(null);
             setExportText(null);
             setDevNote(null);
+            setDevPanelCollapsed(false);
           }
         },
         onDevSelection: () => {
@@ -217,6 +219,7 @@ export function FlyoverApp() {
     engaged ? "is-on" : "",
     showInfo ? "show-info" : "",
     devMode ? "is-dev" : "",
+    devMode && devPanelCollapsed ? "is-dev-collapsed" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -249,50 +252,53 @@ export function FlyoverApp() {
           })}
         </div>
         <div className="hud-right">
-          <div className="alt-readout" aria-live="polite">
-            <span>Altitude</span>
-            <strong>{hud.alt.toLocaleString()} m</strong>
-            <em>{hud.agl} m above ground</em>
-          </div>
-          <button type="button" className="stop" onClick={stop}>
-            Stop
-          </button>
-          <div className="hud-actions">
-            <button type="button" onClick={() => setPlacesOpen((v) => !v)} data-on={placesOpen ? "true" : "false"}>
-              Places
-            </button>
-            <button type="button" onClick={() => apiRef.current?.cycleLight()} data-on="true">
-              {hud.todLabel}
-            </button>
-            <button type="button" onClick={() => apiRef.current?.toggleMute()} data-on={hud.muted ? "true" : "false"}>
-              {hud.muted ? "Sound off" : "Sound"}
-            </button>
-            <button
-              type="button"
-              onClick={() => apiRef.current?.toggleTopView()}
-              data-on={hud.topView ? "true" : "false"}
-            >
-              Top
-            </button>
-            <button
-              type="button"
-              className="dev-chip"
-              data-on={devMode ? "true" : "false"}
-              onClick={() => {
-                const api = apiRef.current;
-                if (!api) return;
-                if (api.isDevMode()) api.exitDevMode();
-                else {
-                  setPlacesOpen(false);
-                  api.enterDevMode();
-                }
-              }}
-            >
-              Dev
+          <div className="hud-right-top">
+            <div className="alt-readout" aria-live="polite">
+              <span>Altitude</span>
+              <strong>{hud.alt.toLocaleString()} m</strong>
+              <em>{hud.agl} m above ground</em>
+            </div>
+            <button type="button" className="stop" onClick={stop}>
+              Stop
             </button>
           </div>
         </div>
       </header>
+      <div className="hud-actions">
+        <button type="button" onClick={() => setPlacesOpen((v) => !v)} data-on={placesOpen ? "true" : "false"}>
+          Places
+        </button>
+        <button type="button" onClick={() => apiRef.current?.cycleLight()} data-on="true">
+          {hud.todLabel}
+        </button>
+        <button type="button" onClick={() => apiRef.current?.toggleMute()} data-on={hud.muted ? "true" : "false"}>
+          {hud.muted ? "Sound off" : "Sound"}
+        </button>
+        <button
+          type="button"
+          onClick={() => apiRef.current?.toggleTopView()}
+          data-on={hud.topView ? "true" : "false"}
+        >
+          Top
+        </button>
+        <button
+          type="button"
+          className="dev-chip"
+          data-on={devMode ? "true" : "false"}
+          onClick={() => {
+            const api = apiRef.current;
+            if (!api) return;
+            if (api.isDevMode()) api.exitDevMode();
+            else {
+              setPlacesOpen(false);
+              setDevPanelCollapsed(false);
+              api.enterDevMode();
+            }
+          }}
+        >
+          Dev
+        </button>
+      </div>
       {placesOpen ? (
         <div className="places">
           <form
@@ -396,105 +402,114 @@ export function FlyoverApp() {
       {fail ? <p className="fail">{fail}</p> : null}
       <p className="legend">Esc releases the mouse · stay above the granite</p>
       {devMode ? (
-        <div className="dev-panel" role="region" aria-label="Scene editor">
-          <div className="dev-row">
-            <button
-              type="button"
-              data-on={devLayer === "buildings" ? "true" : "false"}
-              onClick={() => {
-                apiRef.current?.setDevLayer("buildings");
-                setDevLayer("buildings");
-              }}
-            >
-              Bldgs
-            </button>
-            <button
-              type="button"
-              data-on={devLayer === "trees" ? "true" : "false"}
-              onClick={() => {
-                apiRef.current?.setDevLayer("trees");
-                setDevLayer("trees");
-              }}
-            >
-              Trees
-            </button>
-            <button
-              type="button"
-              data-on={devTool === "select" ? "true" : "false"}
-              onClick={() => {
-                apiRef.current?.setDevTool("select");
-                setDevTool("select");
-              }}
-            >
-              Select
-            </button>
-            <button
-              type="button"
-              data-on={devTool === "add" ? "true" : "false"}
-              onClick={() => {
-                apiRef.current?.setDevTool("add");
-                setDevTool("add");
-              }}
-            >
-              Add
-            </button>
-          </div>
-          {devLayer === "trees" ? (
+        <div
+          className={`dev-panel${devPanelCollapsed ? " is-collapsed" : ""}`}
+          role="region"
+          aria-label="Scene editor"
+        >
+          <button
+            type="button"
+            className="dev-collapse"
+            aria-expanded={!devPanelCollapsed}
+            aria-controls="dev-panel-body"
+            onClick={() => setDevPanelCollapsed((v) => !v)}
+          >
+            <span className="dev-collapse-handle" aria-hidden="true" />
+            <span className="dev-collapse-label">{devPanelCollapsed ? "Dev tools" : "Hide tools"}</span>
+          </button>
+          <div id="dev-panel-body" className="dev-panel-body" hidden={devPanelCollapsed}>
             <div className="dev-row">
               <button
                 type="button"
-                data-on={treeKind === "pine" ? "true" : "false"}
+                data-on={devLayer === "buildings" ? "true" : "false"}
                 onClick={() => {
-                  apiRef.current?.setDevTreeKind("pine");
-                  setTreeKind("pine");
+                  apiRef.current?.setDevLayer("buildings");
+                  setDevLayer("buildings");
                 }}
               >
-                Pine
+                Bldgs
               </button>
               <button
                 type="button"
-                data-on={treeKind === "sequoia" ? "true" : "false"}
+                data-on={devLayer === "trees" ? "true" : "false"}
                 onClick={() => {
-                  apiRef.current?.setDevTreeKind("sequoia");
-                  setTreeKind("sequoia");
+                  apiRef.current?.setDevLayer("trees");
+                  setDevLayer("trees");
                 }}
               >
-                Sequoia
-              </button>
-              <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
-                Undo
-              </button>
-              <button type="button" onClick={() => void onExport()}>
-                Export
-              </button>
-            </div>
-          ) : (
-            <div className="dev-row">
-              <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
-                Undo
-              </button>
-              <button type="button" onClick={() => void onExport()}>
-                Export
+                Trees
               </button>
               <button
                 type="button"
-                disabled={!hasSelection}
-                onClick={() => apiRef.current?.rotateSelected(-Math.PI / 12)}
+                data-on={devTool === "select" ? "true" : "false"}
+                onClick={() => {
+                  apiRef.current?.setDevTool("select");
+                  setDevTool("select");
+                }}
               >
-                Rot −
+                Select
               </button>
               <button
                 type="button"
-                disabled={!hasSelection}
-                onClick={() => apiRef.current?.rotateSelected(Math.PI / 12)}
+                data-on={devTool === "add" ? "true" : "false"}
+                onClick={() => {
+                  apiRef.current?.setDevTool("add");
+                  setDevTool("add");
+                }}
               >
-                Rot +
+                Add
               </button>
             </div>
-          )}
-          <div className="dev-row">
             {devLayer === "trees" ? (
-              <>
+              <div className="dev-row dev-row-6">
+                <button
+                  type="button"
+                  data-on={treeKind === "pine" ? "true" : "false"}
+                  onClick={() => {
+                    apiRef.current?.setDevTreeKind("pine");
+                    setTreeKind("pine");
+                  }}
+                >
+                  Pine
+                </button>
+                <button
+                  type="button"
+                  data-on={treeKind === "sequoia" ? "true" : "false"}
+                  onClick={() => {
+                    apiRef.current?.setDevTreeKind("sequoia");
+                    setTreeKind("sequoia");
+                  }}
+                >
+                  Sequoia
+                </button>
+                <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
+                  Undo
+                </button>
+                <button type="button" onClick={() => void onExport()}>
+                  Export
+                </button>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.deleteSelected()}>
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    apiRef.current?.resetBuildingEdits();
+                    setDevNote("Edits reset");
+                    window.setTimeout(() => setDevNote(null), 1600);
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+            ) : (
+              <div className="dev-row dev-row-6">
+                <button type="button" onClick={() => apiRef.current?.undoDevEdit()}>
+                  Undo
+                </button>
+                <button type="button" onClick={() => void onExport()}>
+                  Export
+                </button>
                 <button
                   type="button"
                   disabled={!hasSelection}
@@ -509,110 +524,121 @@ export function FlyoverApp() {
                 >
                   Rot +
                 </button>
-              </>
-            ) : null}
-            <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.deleteSelected()}>
-              Delete
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                apiRef.current?.resetBuildingEdits();
-                setDevNote("Edits reset");
-                window.setTimeout(() => setDevNote(null), 1600);
-              }}
-            >
-              Reset
-            </button>
-            {devLayer === "buildings" ? (
-              <>
-                <span className="dev-spacer" />
-              </>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.deleteSelected()}>
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    apiRef.current?.resetBuildingEdits();
+                    setDevNote("Edits reset");
+                    window.setTimeout(() => setDevNote(null), 1600);
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+            )}
+            {devLayer === "trees" ? (
+              <div className="dev-row dev-row-edit">
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => apiRef.current?.rotateSelected(-Math.PI / 12)}
+                >
+                  Rot −
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => apiRef.current?.rotateSelected(Math.PI / 12)}
+                >
+                  Rot +
+                </button>
+                <span>Ht</span>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() =>
+                    apiRef.current?.resizeSelected(
+                      0,
+                      0,
+                      (selectedTree?.kind ?? treeKind) === "pine" ? -1 : -0.1,
+                    )
+                  }
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() =>
+                    apiRef.current?.resizeSelected(
+                      0,
+                      0,
+                      (selectedTree?.kind ?? treeKind) === "pine" ? 1 : 0.1,
+                    )
+                  }
+                >
+                  +
+                </button>
+              </div>
+            ) : (
+              <div className="dev-row dev-size">
+                <span>W</span>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(-1, 0, 0)}>
+                  −
+                </button>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(1, 0, 0)}>
+                  +
+                </button>
+                <span>D</span>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, -1, 0)}>
+                  −
+                </button>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 1, 0)}>
+                  +
+                </button>
+                <span>H</span>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 0, -0.5)}>
+                  −
+                </button>
+                <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 0, 0.5)}>
+                  +
+                </button>
+              </div>
+            )}
+            <div className="dev-footer">
+              <p className="dev-status">
+                {devNote
+                  ? devNote
+                  : selected && devLayer === "buildings"
+                    ? `${selected.kind === "canopy" ? "Canopy" : "Bldg"} ${selected.slot} · ${selected.w.toFixed(1)}×${selected.d.toFixed(1)}×${selected.h.toFixed(1)} m`
+                    : selectedTree && devLayer === "trees"
+                      ? `${selectedTree.kind} ${selectedTree.id} · h ${selectedTree.s.toFixed(1)}`
+                      : devTool === "add"
+                        ? devLayer === "trees"
+                          ? `Tap to place a ${treeKind}`
+                          : "Tap ground to place a building"
+                        : devLayer === "trees"
+                          ? "Tap a tree to select · drag to move"
+                          : "Tap a building to select · drag to move"}
+              </p>
+              <button type="button" className="dev-exit" onClick={() => apiRef.current?.exitDevMode()}>
+                Exit
+              </button>
+            </div>
+            {exportText ? (
+              <textarea
+                className="dev-export"
+                readOnly
+                value={exportText}
+                aria-label="Exported scene edits"
+                onFocus={resetPageScroll}
+                onBlur={resetPageScroll}
+              />
             ) : null}
           </div>
-          {devLayer === "buildings" ? (
-            <div className="dev-row dev-size">
-              <span>W</span>
-              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(-1, 0, 0)}>
-                −
-              </button>
-              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(1, 0, 0)}>
-                +
-              </button>
-              <span>D</span>
-              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, -1, 0)}>
-                −
-              </button>
-              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 1, 0)}>
-                +
-              </button>
-              <span>H</span>
-              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 0, -0.5)}>
-                −
-              </button>
-              <button type="button" disabled={!hasSelection} onClick={() => apiRef.current?.resizeSelected(0, 0, 0.5)}>
-                +
-              </button>
-            </div>
-          ) : (
-            <div className="dev-row dev-size-tree">
-              <span>Ht</span>
-              <button
-                type="button"
-                disabled={!hasSelection}
-                onClick={() =>
-                  apiRef.current?.resizeSelected(
-                    0,
-                    0,
-                    (selectedTree?.kind ?? treeKind) === "pine" ? -1 : -0.1,
-                  )
-                }
-              >
-                −
-              </button>
-              <button
-                type="button"
-                disabled={!hasSelection}
-                onClick={() =>
-                  apiRef.current?.resizeSelected(
-                    0,
-                    0,
-                    (selectedTree?.kind ?? treeKind) === "pine" ? 1 : 0.1,
-                  )
-                }
-              >
-                +
-              </button>
-            </div>
-          )}
-          <p className="dev-status">
-            {devNote
-              ? devNote
-              : selected && devLayer === "buildings"
-                ? `${selected.kind === "canopy" ? "Canopy" : "Bldg"} ${selected.slot} · ${selected.w.toFixed(1)}×${selected.d.toFixed(1)}×${selected.h.toFixed(1)} m`
-                : selectedTree && devLayer === "trees"
-                  ? `${selectedTree.kind} ${selectedTree.id} · h ${selectedTree.s.toFixed(1)}`
-                  : devTool === "add"
-                    ? devLayer === "trees"
-                      ? `Tap to place a ${treeKind}`
-                      : "Tap ground to place a building"
-                    : devLayer === "trees"
-                      ? "Tap a tree to select · drag to move"
-                      : "Tap a building to select · drag to move"}
-          </p>
-          {exportText ? (
-            <textarea
-              className="dev-export"
-              readOnly
-              value={exportText}
-              aria-label="Exported scene edits"
-              onFocus={resetPageScroll}
-              onBlur={resetPageScroll}
-            />
-          ) : null}
-          <button type="button" className="dev-exit" onClick={() => apiRef.current?.exitDevMode()}>
-            Exit Dev
-          </button>
         </div>
       ) : null}
       <div className="touch-controls">
