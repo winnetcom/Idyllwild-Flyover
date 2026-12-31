@@ -28,6 +28,8 @@ export type HudSnapshot = {
   muted: boolean;
   boosting: boolean;
   engaged: boolean;
+  /** Straight-down camera (Top button). */
+  topView: boolean;
 };
 
 export type DevLayer = "buildings" | "trees";
@@ -59,6 +61,9 @@ export type FlyoverApi = {
   next: () => void;
   cycleLight: () => void;
   toggleMute: () => void;
+  /** Toggle straight-down camera; tap again to restore prior pitch. */
+  toggleTopView: () => void;
+  isTopView: () => boolean;
   nudgeCruise: (dir: number) => void;
   halt: () => void;
   goTo: (id: string) => void;

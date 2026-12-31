@@ -48,6 +48,12 @@ import type {
 } from "@/game/types";
 
 const LIM = (80 * Math.PI) / 180;
+/** Straight-down pitch for the Top HUD button. */
+const TOP_PITCH = -Math.PI / 2;
+const TOP_PITCH_DUR = 0.55;
+/** Hold-time ramp: start slow, ease to full cruise over continuous input. */
+const MOVE_RAMP_DUR = 4;
+const MOVE_RAMP_MIN = 0.12;
 const TOD_ORDER: TimeOfDay[] = ["golden", "midday", "dusk"];
 
 const LOOK = {
@@ -309,6 +315,8 @@ const noop: FlyoverApi = {
   next() {},
   cycleLight() {},
   toggleMute() {},
+  toggleTopView() {},
+  isTopView: () => false,
   nudgeCruise() {},
   halt() {},
   goTo() {},
@@ -1702,6 +1710,11 @@ export async function createFlyover(
   let stopped = false;
   let smoothF = 0;
   let smoothS = 0;
+  /** Seconds of continuous move input for the slow-start speed ramp. */
+  let moveHold = 0;
+  let topView = false;
+  let savedTopPitch = 0;
+  let pitchAnim: { t: number; dur: number; from: number; to: number } | null = null;
   let devMode = false;
   let devLayer: DevLayer = "buildings";
   let devTool: DevTool = "select";
@@ -1756,6 +1769,11 @@ export async function createFlyover(
   }
 
   function placeAt(wp: Waypoint, snap: boolean): void {
+    if (topView) {
+      topView = false;
+      pitchAnim = null;
+    }
+    moveHold = 0;
     const y = wp.y === 0 ? terrainHeight(wp.x, wp.z) + wp.hover : Math.max(wp.y, terrainHeight(wp.x, wp.z) + 5);
     const look = lookYawPitch(wp.x, y, wp.z, wp.lookX, wp.lookY, wp.lookZ);
     const dest = new THREE.Vector3(wp.x, y, wp.z);
@@ -1866,6 +1884,7 @@ export async function createFlyover(
       muted: audio.muted,
       boosting,
       engaged: didEngage,
+      topView,
     };
     hooks.onHud(shot);
   }
@@ -1942,6 +1961,20 @@ export async function createFlyover(
     emitHud();
   }
 
+  function toggleTopView(): void {
+    engage();
+    if (topView) {
+      topView = false;
+      const dest = clamp(savedTopPitch, -LIM, LIM);
+      pitchAnim = { t: 0, dur: TOP_PITCH_DUR, from: pitch, to: dest };
+    } else {
+      savedTopPitch = pitch;
+      topView = true;
+      pitchAnim = { t: 0, dur: TOP_PITCH_DUR, from: pitch, to: TOP_PITCH };
+    }
+    emitHud();
+  }
+
   function nudgeCruise(dirN: number): void {
     cruise = clamp(cruise + dirN * 4, 16, 120);
     emitHud();
@@ -1951,6 +1984,7 @@ export async function createFlyover(
     vel.set(0, 0, 0);
     smoothF = 0;
     smoothS = 0;
+    moveHold = 0;
     touch.ax = 0;
     touch.ay = 0;
     touch.up = 0;
@@ -1986,7 +2020,8 @@ export async function createFlyover(
     buildings.flushUploads();
     trees.flushUploads();
     undoStack.length = 0;
-    pitch = clamp(savedDevPitch, -LIM, LIM);
+    // Keep Top view pitch when exiting Dev; otherwise restore the pre-Dev look.
+    if (!topView) pitch = clamp(savedDevPitch, -LIM, LIM);
     zoom = savedDevZoom;
     halt();
     hooks.onDevChange?.(false);
@@ -2260,7 +2295,8 @@ export async function createFlyover(
       vel.set(0, 0, 0);
     } else {
       yaw -= mx * 0.0012;
-      pitch = clamp(pitch - my * 0.00105, -LIM, LIM);
+      const pitchLim = topView ? Math.abs(TOP_PITCH) : LIM;
+      if (!pitchAnim) pitch = clamp(pitch - my * 0.00105, -pitchLim, LIM);
       forward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
       right.set(Math.cos(yaw), 0, -Math.sin(yaw));
       let f = 0;
@@ -2275,12 +2311,16 @@ export async function createFlyover(
       f = clamp(f + touch.ay, -1, 1);
       s = clamp(s + touch.ax, -1, 1);
       u = clamp(u + touch.up, -1, 1);
+      const hasMove = Math.abs(f) > 0.08 || Math.abs(s) > 0.08 || Math.abs(u) > 0.08;
+      if (hasMove) moveHold = Math.min(MOVE_RAMP_DUR, moveHold + dt);
+      else moveHold = 0;
+      const rampMul = MOVE_RAMP_MIN + (1 - MOVE_RAMP_MIN) * smooth01(moveHold / MOVE_RAMP_DUR);
       const follow = 1 - Math.exp(-4.5 * dt);
       smoothF += (f - smoothF) * follow;
       smoothS += (s - smoothS) * follow;
       strafe = smoothS;
       const boosting = held("ShiftLeft") || held("ShiftRight") || touch.boost;
-      const maxSpeed = cruise * (boosting ? 1.85 : 1);
+      const maxSpeed = cruise * (boosting ? 1.85 : 1) * rampMul;
       wish.copy(forward).multiplyScalar(smoothF).addScaledVector(right, smoothS);
       const hLen = Math.hypot(wish.x, wish.z);
       if (hLen > 1) {
@@ -2306,6 +2346,13 @@ export async function createFlyover(
         }
       }
       pos.addScaledVector(vel, dt);
+    }
+
+    if (pitchAnim) {
+      pitchAnim.t += dt;
+      const u = smooth01(Math.min(1, pitchAnim.t / pitchAnim.dur));
+      pitch = pitchAnim.from + (pitchAnim.to - pitchAnim.from) * u;
+      if (pitchAnim.t >= pitchAnim.dur) pitchAnim = null;
     }
 
     const pushed = constrainFlight(pos.x, pos.y, pos.z);
@@ -2448,6 +2495,8 @@ export async function createFlyover(
     removePlace,
     cycleLight,
     toggleMute,
+    toggleTopView,
+    isTopView: () => topView,
     nudgeCruise,
     halt,
     enterDevMode,

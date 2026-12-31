@@ -24,6 +24,7 @@ const INITIAL: HudSnapshot = {
   muted: false,
   boosting: false,
   engaged: false,
+  topView: false,
 };
 
 const DIRS: [string, number][] = [
@@ -238,6 +239,13 @@ export function FlyoverApp() {
             </button>
             <button type="button" onClick={() => apiRef.current?.toggleMute()} data-on={hud.muted ? "true" : "false"}>
               {hud.muted ? "Sound off" : "Sound"}
+            </button>
+            <button
+              type="button"
+              onClick={() => apiRef.current?.toggleTopView()}
+              data-on={hud.topView ? "true" : "false"}
+            >
+              Top
             </button>
             <button
               type="button"
