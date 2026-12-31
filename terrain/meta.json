@@ -2,18 +2,18 @@
   "south": 33.71,
   "west": -116.758,
   "north": 33.828,
-  "east": -116.662,
+  "east": -116.625,
   "lat0": 33.745999999999995,
   "lon0": -116.71000000000001,
   "mPerLat": 111132.0,
   "mPerLon": 92563.09127707206,
   "elevBias": 500,
   "elevScale": 8,
-  "cols": 800,
+  "cols": 1108,
   "rows": 1179,
   "xMin": -9112.8,
   "xMax": 4000.8,
-  "zMin": -4443.0,
+  "zMin": -7867.9,
   "zMax": 4443.0,
   "waypoints": [
     {
@@ -47,7 +47,7 @@
       "lookX": -1588.1,
       "lookZ": -2477.9,
       "lookY": 2465.3,
-      "ground": 1838.3
+      "ground": 1838.2
     },
     {
       "id": "suicide-rock",
@@ -69,7 +69,7 @@
       "lookX": -1588.1,
       "lookZ": -2477.9,
       "lookY": 2505.3,
-      "ground": 1905.6
+      "ground": 1905.7
     },
     {
       "id": "fern-valley",
@@ -141,13 +141,25 @@
       "id": "san-jacinto-peak",
       "name": "San Jacinto Peak",
       "x": -7709.5,
-      "z": -2819.3,
-      "hover": 85.9,
+      "z": -2819.0,
+      "hover": 85.6,
       "lookX": -7654.5,
-      "lookZ": -2819.3,
+      "lookZ": -2819.0,
       "lookY": 3301.9,
-      "ground": 3253.4,
+      "ground": 3253.6,
       "zoom": 4
+    },
+    {
+      "id": "tram-mountain-station",
+      "name": "Tram Mountain Station",
+      "x": -7398.7,
+      "z": -6464.1,
+      "hover": 92.2,
+      "lookX": -7488.7,
+      "lookZ": -6624.1,
+      "lookY": 2609.6,
+      "ground": 2560.4,
+      "zoom": 2.4
     }
   ],
   "river": [
@@ -434,15 +446,31 @@
       "name": "San Jacinto Peak",
       "x": -7654.5,
       "y": 3317.3,
-      "z": -2819.3
+      "z": -2819.0
+    },
+    {
+      "name": "Tram Mountain Station",
+      "x": -7488.7,
+      "y": 2619.6,
+      "z": -6624.1
     }
   ],
   "summit": {
     "lat": 33.814878,
-    "lon": -116.679542,
+    "lon": -116.679546,
     "x": -7654.5,
-    "z": -2819.3,
+    "z": -2819.0,
     "elevM": 3299.3,
     "elevFt": 10834
+  },
+  "tramMountainStation": {
+    "lat": 33.8133853,
+    "lon": -116.638437,
+    "x": -7488.7,
+    "z": -6624.1,
+    "elevM": 2597.6,
+    "elevFt": 8522,
+    "osmNode": 254991961,
+    "osmBuilding": 46910671
   }
 }
