@@ -42,6 +42,7 @@ export type DevBuildingSnapshot = {
   d: number;
   angle: number;
   h: number;
+  kind?: "building" | "canopy";
 } | null;
 
 export type DevTreeSnapshot = {

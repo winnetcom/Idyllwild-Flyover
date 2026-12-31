@@ -8,6 +8,19 @@ import {
 } from "@/game/building-edits";
 import { BUILDINGS, terrainHeight, type BuildingFootprint } from "@/game/terrain";
 
+/** Raised pump-island slab thickness (m). Clearance uses pose `h`. */
+const CANOPY_SLAB_H = 0.6;
+const CANOPY_POST_W = 0.22;
+const CANOPY_COLOR = 0xe6e6e0;
+const CANOPY_POST_COLOR = 0xd0d0c8;
+/** Post instances only for canopies from edits — keep GPU buffers tiny on phone. */
+const MAX_CANOPY_POST_SLOTS = MAX_ADDED_BUILDINGS;
+const POSTS_PER_CANOPY = 4;
+
+function isCanopy(b: LiveBuilding): boolean {
+  return b.kind === "canopy";
+}
+
 function clamp(v: number, a: number, b: number): number {
   return Math.max(a, Math.min(b, v));
 }
@@ -248,7 +261,8 @@ function poseParts(b: LiveBuilding, seed: number): PoseParts {
   const alongSpan = along + EAVES * 2;
   const roofYaw = b.angle + (ridgeAlongW ? Math.PI / 2 : 0);
   const roofY = floor + b.h;
-  const residential = b.w <= 22 && b.d <= 22 && h % 100 < 45;
+  // Canopies never get chimneys; keep residential cabins only.
+  const residential = !isCanopy(b) && b.w <= 22 && b.d <= 22 && h % 100 < 45;
   let chim: PoseParts["chim"] = null;
   if (residential) {
     const side = (h >>> 5) & 1 ? 1 : -1;
@@ -292,6 +306,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   fasciaGeo.translate(0, 0.5, 0);
   const chimneyGeo = new THREE.BoxGeometry(1, 1, 1);
   chimneyGeo.translate(0, 0.5, 0);
+  const postGeo = new THREE.BoxGeometry(1, 1, 1);
+  postGeo.translate(0, 0.5, 0);
 
   const wallTex = makeWallTex();
   const roofTex = makeRoofTex();
@@ -308,6 +324,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   });
   const fasciaMat = new THREE.MeshLambertMaterial({ color: 0x1a1510 });
   const chimneyMat = new THREE.MeshLambertMaterial({ map: plinthTex, color: 0xb0a898 });
+  const canopySlabMat = new THREE.MeshLambertMaterial({ color: CANOPY_COLOR });
+  const postMat = new THREE.MeshLambertMaterial({ color: CANOPY_POST_COLOR });
 
   // Sparse chimneys — same policy as main (not one slot per building).
   const chimneyOf = new Int32Array(capacity).fill(-1);
@@ -331,6 +349,14 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   const eavesL = new THREE.InstancedMesh(fasciaGeo, fasciaMat, capacity);
   const eavesR = new THREE.InstancedMesh(fasciaGeo, fasciaMat, capacity);
   const chimneys = new THREE.InstancedMesh(chimneyGeo, chimneyMat, Math.max(1, chimneyCap));
+  // Separate untextured slab mesh so canopies stay white (shared wallMat has wood UVs).
+  const canopySlabs = new THREE.InstancedMesh(wallGeo, canopySlabMat, MAX_CANOPY_POST_SLOTS);
+  const posts = new THREE.InstancedMesh(postGeo, postMat, Math.max(1, MAX_CANOPY_POST_SLOTS * POSTS_PER_CANOPY));
+  const canopyOf = new Int32Array(capacity).fill(-1);
+  const freeCanopies: number[] = [];
+  for (let i = 0; i < MAX_CANOPY_POST_SLOTS; i++) freeCanopies.push(i);
+  canopySlabs.count = 0;
+  posts.count = 0;
 
   // Draw only the base range (+ active adds bump this). Avoids submitting empty add slots.
   let drawCount = baseCount;
@@ -379,12 +405,30 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   const proxyEaveR = new THREE.Mesh(fasciaGeo, fasciaMat.clone());
   const proxyChimney = new THREE.Mesh(chimneyGeo, chimneyMat.clone());
   proxyChimney.visible = false;
-  for (const mesh of [proxyWall, proxyPlinth, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney]) {
+  const proxyCanopySlab = new THREE.Mesh(wallGeo, canopySlabMat.clone());
+  proxyCanopySlab.visible = false;
+  const proxyPosts: THREE.Mesh[] = [];
+  for (let i = 0; i < POSTS_PER_CANOPY; i++) {
+    const m = new THREE.Mesh(postGeo, postMat.clone());
+    m.visible = false;
+    proxyPosts.push(m);
+  }
+  for (const mesh of [
+    proxyWall,
+    proxyPlinth,
+    proxyRoof,
+    proxyRidge,
+    proxyEaveL,
+    proxyEaveR,
+    proxyChimney,
+    proxyCanopySlab,
+    ...proxyPosts,
+  ]) {
     const mat = mesh.material as THREE.Material;
     mat.depthTest = false;
     mat.depthWrite = false;
   }
-  proxy.add(proxyPlinth, proxyWall, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney);
+  proxy.add(proxyPlinth, proxyWall, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney, proxyCanopySlab, ...proxyPosts);
 
   let live: LiveBuilding[] = [];
   let selectedSlot = -1;
@@ -397,6 +441,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   const instanceBufferBytes =
     capacity * 64 * 6 + // walls/plinths/roofs/ridges/eavesL/eavesR
     Math.max(1, chimneyCap) * 64 +
+    MAX_CANOPY_POST_SLOTS * 64 + // canopy slabs
+    Math.max(1, MAX_CANOPY_POST_SLOTS * POSTS_PER_CANOPY) * 64 +
     capacity * 12 * 2; // wall + roof instance colors
 
   function refreshDrawCount(): void {
@@ -413,6 +459,34 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     eavesR.count = drawCount;
   }
 
+  function releaseCanopySlot(slot: number): void {
+    const ci = canopyOf[slot]!;
+    if (ci < 0) return;
+    canopySlabs.setMatrixAt(ci, zero);
+    for (let p = 0; p < POSTS_PER_CANOPY; p++) {
+      posts.setMatrixAt(ci * POSTS_PER_CANOPY + p, zero);
+    }
+    freeCanopies.push(ci);
+    canopyOf[slot] = -1;
+  }
+
+  function ensureCanopySlot(slot: number, wants: boolean): number {
+    let ci = canopyOf[slot]!;
+    if (wants) {
+      if (ci < 0) {
+        ci = freeCanopies.pop() ?? -1;
+        canopyOf[slot] = ci;
+        if (ci >= 0) {
+          canopySlabs.count = Math.max(canopySlabs.count, ci + 1);
+          posts.count = Math.max(posts.count, (ci + 1) * POSTS_PER_CANOPY);
+        }
+      }
+      return ci;
+    }
+    releaseCanopySlot(slot);
+    return -1;
+  }
+
   function hideSlot(slot: number): void {
     walls.setMatrixAt(slot, zero);
     plinths.setMatrixAt(slot, zero);
@@ -422,6 +496,13 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     eavesR.setMatrixAt(slot, zero);
     const ci = chimneyOf[slot]!;
     if (ci >= 0) chimneys.setMatrixAt(ci, zero);
+    const canopyI = canopyOf[slot]!;
+    if (canopyI >= 0) {
+      canopySlabs.setMatrixAt(canopyI, zero);
+      for (let p = 0; p < POSTS_PER_CANOPY; p++) {
+        posts.setMatrixAt(canopyI * POSTS_PER_CANOPY + p, zero);
+      }
+    }
   }
 
   function ensureChimneySlot(slot: number, wants: boolean): number {
@@ -450,6 +531,52 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     }
     const seed = b.baseIndex >= 0 ? b.baseIndex : baseCount + (slot - baseCount);
     const p = poseParts(b, seed);
+
+    if (isCanopy(b)) {
+      // Flat white slab on corner posts; pose.h is underside clearance.
+      walls.setMatrixAt(slot, zero);
+      plinths.setMatrixAt(slot, zero);
+      roofs.setMatrixAt(slot, zero);
+      ridges.setMatrixAt(slot, zero);
+      eavesL.setMatrixAt(slot, zero);
+      eavesR.setMatrixAt(slot, zero);
+      ensureChimneySlot(slot, false);
+
+      const clearance = clamp(b.h, 2.5, 12);
+      const slabY = p.floor + clearance;
+      const canopyI = ensureCanopySlot(slot, true);
+      if (canopyI >= 0) {
+        dummy.position.set(b.x, slabY, b.z);
+        dummy.rotation.set(0, b.angle, 0);
+        dummy.scale.set(b.w, CANOPY_SLAB_H, b.d);
+        dummy.updateMatrix();
+        canopySlabs.setMatrixAt(canopyI, dummy.matrix);
+
+        const c = Math.cos(b.angle);
+        const s = Math.sin(b.angle);
+        const insetX = Math.max(0.4, b.w * 0.5 - 0.35);
+        const insetZ = Math.max(0.4, b.d * 0.5 - 0.35);
+        let pi = 0;
+        for (const [lx, lz] of [
+          [-insetX, -insetZ],
+          [insetX, -insetZ],
+          [-insetX, insetZ],
+          [insetX, insetZ],
+        ] as const) {
+          const wx = b.x + lx * c - lz * s;
+          const wz = b.z + lx * s + lz * c;
+          dummy.position.set(wx, p.floor, wz);
+          dummy.rotation.set(0, b.angle, 0);
+          dummy.scale.set(CANOPY_POST_W, clearance, CANOPY_POST_W);
+          dummy.updateMatrix();
+          posts.setMatrixAt(canopyI * POSTS_PER_CANOPY + pi, dummy.matrix);
+          pi += 1;
+        }
+      }
+      return;
+    }
+
+    ensureCanopySlot(slot, false);
 
     dummy.position.set(b.x, p.floor, b.z);
     dummy.rotation.set(0, b.angle, 0);
@@ -515,6 +642,8 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     eavesL.instanceMatrix.needsUpdate = true;
     eavesR.instanceMatrix.needsUpdate = true;
     chimneys.instanceMatrix.needsUpdate = true;
+    canopySlabs.instanceMatrix.needsUpdate = true;
+    posts.instanceMatrix.needsUpdate = true;
     if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
     if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
   }
@@ -536,6 +665,57 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   function layoutProxy(b: LiveBuilding): void {
     const seed = b.baseIndex >= 0 ? b.baseIndex : baseCount + (b.slot - baseCount);
     const p = poseParts(b, seed);
+
+    if (isCanopy(b)) {
+      const clearance = clamp(b.h, 2.5, 12);
+      const slabY = p.floor + clearance;
+      proxyWall.visible = false;
+      proxyPlinth.visible = false;
+      proxyRoof.visible = false;
+      proxyRidge.visible = false;
+      proxyEaveL.visible = false;
+      proxyEaveR.visible = false;
+      proxyChimney.visible = false;
+      proxyCanopySlab.visible = true;
+      proxyCanopySlab.position.set(b.x, slabY, b.z);
+      proxyCanopySlab.rotation.set(0, b.angle, 0);
+      proxyCanopySlab.scale.set(b.w, CANOPY_SLAB_H, b.d);
+
+      const c = Math.cos(b.angle);
+      const s = Math.sin(b.angle);
+      const insetX = Math.max(0.4, b.w * 0.5 - 0.35);
+      const insetZ = Math.max(0.4, b.d * 0.5 - 0.35);
+      let i = 0;
+      for (const [lx, lz] of [
+        [-insetX, -insetZ],
+        [insetX, -insetZ],
+        [-insetX, insetZ],
+        [insetX, insetZ],
+      ] as const) {
+        const post = proxyPosts[i]!;
+        post.visible = true;
+        post.position.set(b.x + lx * c - lz * s, p.floor, b.z + lx * s + lz * c);
+        post.rotation.set(0, b.angle, 0);
+        post.scale.set(CANOPY_POST_W, clearance, CANOPY_POST_W);
+        i += 1;
+      }
+
+      highlight.visible = true;
+      highlight.position.set(b.x, p.floor + (clearance + CANOPY_SLAB_H) * 0.5, b.z);
+      highlight.rotation.set(0, b.angle, 0);
+      highlight.scale.set(b.w + 1.2, clearance + CANOPY_SLAB_H + 0.6, b.d + 1.2);
+      return;
+    }
+
+    proxyCanopySlab.visible = false;
+    for (const post of proxyPosts) post.visible = false;
+    proxyWall.visible = true;
+    proxyPlinth.visible = true;
+    proxyRoof.visible = true;
+    proxyRidge.visible = true;
+    proxyEaveL.visible = true;
+    proxyEaveR.visible = true;
+
     proxyWall.position.set(b.x, p.floor, b.z);
     proxyWall.rotation.set(0, b.angle, 0);
     proxyWall.scale.set(b.w, b.h, b.d);
@@ -624,12 +804,20 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   function syncAll(): void {
     for (let i = 0; i < capacity; i++) hideSlot(i);
     for (let i = 0; i < chimneyCap; i++) chimneys.setMatrixAt(i, zero);
+    for (let i = 0; i < MAX_CANOPY_POST_SLOTS; i++) {
+      canopySlabs.setMatrixAt(i, zero);
+      for (let p = 0; p < POSTS_PER_CANOPY; p++) {
+        posts.setMatrixAt(i * POSTS_PER_CANOPY + p, zero);
+      }
+    }
     refreshDrawCount();
     for (const b of live) writeSlot(b);
     markMatricesNow();
     walls.computeBoundingSphere();
     plinths.computeBoundingSphere();
     roofs.computeBoundingSphere();
+    canopySlabs.computeBoundingSphere();
+    posts.computeBoundingSphere();
     if (selectedSlot >= 0 && bySlot.get(selectedSlot)?.active) {
       showHighlightOnly(bySlot.get(selectedSlot)!);
     } else {
@@ -638,7 +826,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   }
 
   function setFromEdits(edits: BuildingEditsDoc): void {
-    // Reclaim added-building chimney slots before rebuilding.
+    // Reclaim added-building chimney / canopy slots before rebuilding.
     for (let i = baseCount; i < capacity; i++) {
       const ci = chimneyOf[i]!;
       if (ci >= 0) {
@@ -646,7 +834,12 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
         chimneyOf[i] = -1;
       }
     }
+    for (let i = 0; i < capacity; i++) {
+      if (canopyOf[i]! >= 0) releaseCanopySlot(i);
+    }
     chimneys.count = Math.max(1, chimneyN);
+    canopySlabs.count = 0;
+    posts.count = 0;
     live = buildLiveBuildings(base, edits, MAX_ADDED_BUILDINGS);
     bySlot.clear();
     for (const b of live) bySlot.set(b.slot, b);
@@ -747,9 +940,11 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   function resizeSelected(dw: number, dd: number, dh: number): void {
     const b = getSelected();
     if (!b) return;
+    const hMin = isCanopy(b) ? 2.5 : 2;
+    const hMax = isCanopy(b) ? 12 : 24;
     b.w = clamp(b.w + dw, 3, 80);
     b.d = clamp(b.d + dd, 3, 80);
-    b.h = clamp(b.h + dh, 2, 24);
+    b.h = clamp(b.h + dh, hMin, hMax);
     if (proxyActive) hideProxy();
     writeSlot(b);
     markMatrices();
@@ -759,9 +954,11 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   function setSelectedSize(w: number, d: number, h: number): void {
     const b = getSelected();
     if (!b) return;
+    const hMin = isCanopy(b) ? 2.5 : 2;
+    const hMax = isCanopy(b) ? 12 : 24;
     b.w = clamp(w, 3, 80);
     b.d = clamp(d, 3, 80);
-    b.h = clamp(h, 2, 24);
+    b.h = clamp(h, hMin, hMax);
     if (proxyActive) hideProxy();
     writeSlot(b);
     markMatrices();
@@ -813,6 +1010,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     b.active = false;
     hideProxy();
     ensureChimneySlot(b.slot, false);
+    ensureCanopySlot(b.slot, false);
     selectedSlot = -1;
     hideSlot(b.slot);
     markMatrices();
@@ -823,7 +1021,7 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
   for (let i = 0; i < chimneyCap; i++) chimneys.setMatrixAt(i, zero);
   setFromEdits(initialEdits);
 
-  for (const mesh of [walls, plinths, roofs, ridges, eavesL, eavesR, chimneys]) {
+  for (const mesh of [walls, plinths, roofs, ridges, eavesL, eavesR, chimneys, canopySlabs, posts]) {
     mesh.frustumCulled = false;
     scene.add(mesh);
   }
@@ -858,12 +1056,22 @@ export function createBuildingSystem(scene: THREE.Scene, initialEdits: BuildingE
     getSelected,
     dispose() {
       if (markTimer) window.clearTimeout(markTimer);
-      scene.remove(highlight, proxy, walls, plinths, roofs, ridges, eavesL, eavesR, chimneys);
-      for (const g of [wallGeo, plinthGeo, roofGeo, fasciaGeo, chimneyGeo, highlightGeo]) g.dispose();
+      scene.remove(highlight, proxy, walls, plinths, roofs, ridges, eavesL, eavesR, chimneys, canopySlabs, posts);
+      for (const g of [wallGeo, plinthGeo, roofGeo, fasciaGeo, chimneyGeo, postGeo, highlightGeo]) g.dispose();
       highlightEdge.geometry.dispose();
       (highlightEdge.material as THREE.Material).dispose();
-      for (const m of [wallMat, plinthMat, roofMat, fasciaMat, chimneyMat]) m.dispose();
-      for (const mesh of [proxyWall, proxyPlinth, proxyRoof, proxyRidge, proxyEaveL, proxyEaveR, proxyChimney]) {
+      for (const m of [wallMat, plinthMat, roofMat, fasciaMat, chimneyMat, canopySlabMat, postMat]) m.dispose();
+      for (const mesh of [
+        proxyWall,
+        proxyPlinth,
+        proxyRoof,
+        proxyRidge,
+        proxyEaveL,
+        proxyEaveR,
+        proxyChimney,
+        proxyCanopySlab,
+        ...proxyPosts,
+      ]) {
         (mesh.material as THREE.Material).dispose();
       }
       wallTex.dispose();

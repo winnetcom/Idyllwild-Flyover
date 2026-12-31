@@ -552,7 +552,7 @@ export function FlyoverApp() {
             {devNote
               ? devNote
               : selected && devLayer === "buildings"
-                ? `Bldg ${selected.slot} · ${selected.w.toFixed(1)}×${selected.d.toFixed(1)}×${selected.h.toFixed(1)} m`
+                ? `${selected.kind === "canopy" ? "Canopy" : "Bldg"} ${selected.slot} · ${selected.w.toFixed(1)}×${selected.d.toFixed(1)}×${selected.h.toFixed(1)} m`
                 : selectedTree && devLayer === "trees"
                   ? `${selectedTree.kind} ${selectedTree.id} · h ${selectedTree.s.toFixed(1)}`
                   : devTool === "add"
