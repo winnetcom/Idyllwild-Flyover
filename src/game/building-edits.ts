@@ -13,7 +13,12 @@ export const BUILDING_EDITS_VERSION = 1 as const;
 /** Extra GPU instance slots for buildings added in Dev mode. */
 export const MAX_ADDED_BUILDINGS = 24;
 
-export type BuildingPose = BuildingFootprint;
+/** Optional render style. Omitted / "building" = normal cabin; "canopy" = raised slab on posts. */
+export type BuildingKind = "building" | "canopy";
+
+export type BuildingPose = BuildingFootprint & {
+  kind?: BuildingKind;
+};
 
 export type BuildingEditsDoc = {
   version: typeof BUILDING_EDITS_VERSION;
@@ -27,6 +32,19 @@ export type BuildingEditsDoc = {
   trees: TreeEdits;
 };
 
+function normalizeKind(v: unknown): BuildingKind | undefined {
+  if (v === "canopy") return "canopy";
+  if (v === "building") return "building";
+  return undefined;
+}
+
+function clonePose(p: BuildingPose): BuildingPose {
+  const out: BuildingPose = { x: p.x, z: p.z, w: p.w, d: p.d, angle: p.angle, h: p.h };
+  if (p.kind === "canopy") out.kind = "canopy";
+  else if (p.kind === "building") out.kind = "building";
+  return out;
+}
+
 export function emptyBuildingEdits(): BuildingEditsDoc {
   return { version: BUILDING_EDITS_VERSION, overrides: {}, deleted: [], added: [], trees: emptyTreeEdits() };
 }
@@ -34,20 +52,24 @@ export function emptyBuildingEdits(): BuildingEditsDoc {
 function isPose(v: unknown): v is BuildingPose {
   if (!v || typeof v !== "object") return false;
   const p = v as Record<string, unknown>;
-  return (
-    typeof p.x === "number" &&
-    Number.isFinite(p.x) &&
-    typeof p.z === "number" &&
-    Number.isFinite(p.z) &&
-    typeof p.w === "number" &&
-    Number.isFinite(p.w) &&
-    typeof p.d === "number" &&
-    Number.isFinite(p.d) &&
-    typeof p.angle === "number" &&
-    Number.isFinite(p.angle) &&
-    typeof p.h === "number" &&
-    Number.isFinite(p.h)
-  );
+  if (
+    typeof p.x !== "number" ||
+    !Number.isFinite(p.x) ||
+    typeof p.z !== "number" ||
+    !Number.isFinite(p.z) ||
+    typeof p.w !== "number" ||
+    !Number.isFinite(p.w) ||
+    typeof p.d !== "number" ||
+    !Number.isFinite(p.d) ||
+    typeof p.angle !== "number" ||
+    !Number.isFinite(p.angle) ||
+    typeof p.h !== "number" ||
+    !Number.isFinite(p.h)
+  ) {
+    return false;
+  }
+  if (p.kind !== undefined && p.kind !== "building" && p.kind !== "canopy") return false;
+  return true;
 }
 
 export function normalizeBuildingEdits(raw: unknown): BuildingEditsDoc {
@@ -58,7 +80,11 @@ export function normalizeBuildingEdits(raw: unknown): BuildingEditsDoc {
     for (const [key, value] of Object.entries(doc.overrides as Record<string, unknown>)) {
       if (!/^\d+$/.test(key)) continue;
       if (!isPose(value)) continue;
-      out.overrides[key] = { ...value };
+      const pose = clonePose(value);
+      const kind = normalizeKind((value as BuildingPose).kind);
+      if (kind) pose.kind = kind;
+      else delete pose.kind;
+      out.overrides[key] = pose;
     }
   }
   if (Array.isArray(doc.deleted)) {
@@ -73,7 +99,11 @@ export function normalizeBuildingEdits(raw: unknown): BuildingEditsDoc {
   if (Array.isArray(doc.added)) {
     for (const row of doc.added) {
       if (!isPose(row)) continue;
-      out.added.push({ ...row });
+      const pose = clonePose(row);
+      const kind = normalizeKind(row.kind);
+      if (kind) pose.kind = kind;
+      else delete pose.kind;
+      out.added.push(pose);
     }
   }
   out.trees = normalizeTreeEdits(doc.trees);
@@ -86,7 +116,7 @@ export function mergeBuildingEdits(base: BuildingEditsDoc, over: BuildingEditsDo
   for (const id of over.deleted) deleted.add(id);
   const overrides = { ...base.overrides };
   for (const [key, pose] of Object.entries(over.overrides)) {
-    overrides[key] = { ...pose };
+    overrides[key] = clonePose(pose);
     deleted.delete(Number(key));
   }
   // An explicit override implies the building is present again.
@@ -97,7 +127,7 @@ export function mergeBuildingEdits(base: BuildingEditsDoc, over: BuildingEditsDo
     version: BUILDING_EDITS_VERSION,
     overrides,
     deleted: [...deleted].sort((a, b) => a - b),
-    added: [...base.added.map((p) => ({ ...p })), ...over.added.map((p) => ({ ...p }))],
+    added: [...base.added.map((p) => clonePose(p)), ...over.added.map((p) => clonePose(p))],
     trees: mergeTreeEdits(base.trees, over.trees),
   };
 }
@@ -105,9 +135,9 @@ export function mergeBuildingEdits(base: BuildingEditsDoc, over: BuildingEditsDo
 export function cloneBuildingEdits(doc: BuildingEditsDoc): BuildingEditsDoc {
   return {
     version: BUILDING_EDITS_VERSION,
-    overrides: Object.fromEntries(Object.entries(doc.overrides).map(([k, v]) => [k, { ...v }])),
+    overrides: Object.fromEntries(Object.entries(doc.overrides).map(([k, v]) => [k, clonePose(v)])),
     deleted: [...doc.deleted],
-    added: doc.added.map((p) => ({ ...p })),
+    added: doc.added.map((p) => clonePose(p)),
     trees: cloneTreeEdits(doc.trees),
   };
 }
@@ -183,7 +213,7 @@ export function buildLiveBuildings(
   const live: LiveBuilding[] = [];
   for (let i = 0; i < base.length; i++) {
     const over = edits.overrides[String(i)];
-    const pose = over ? { ...over } : { ...base[i]! };
+    const pose = over ? clonePose(over) : { ...base[i]! };
     live.push({
       ...pose,
       baseIndex: i,
@@ -193,7 +223,7 @@ export function buildLiveBuildings(
   }
   const addN = Math.min(edits.added.length, maxAdded);
   for (let i = 0; i < addN; i++) {
-    const pose = edits.added[i]!;
+    const pose = clonePose(edits.added[i]!);
     live.push({
       ...pose,
       baseIndex: -1,
@@ -222,15 +252,17 @@ export function liveToEdits(
       continue;
     }
     const orig = base[i]!;
+    const kindChanged = cur.kind === "canopy";
     if (
       cur.x !== orig.x ||
       cur.z !== orig.z ||
       cur.w !== orig.w ||
       cur.d !== orig.d ||
       cur.angle !== orig.angle ||
-      cur.h !== orig.h
+      cur.h !== orig.h ||
+      kindChanged
     ) {
-      doc.overrides[String(i)] = {
+      const pose: BuildingPose = {
         x: cur.x,
         z: cur.z,
         w: cur.w,
@@ -238,12 +270,16 @@ export function liveToEdits(
         angle: cur.angle,
         h: cur.h,
       };
+      if (cur.kind === "canopy") pose.kind = "canopy";
+      doc.overrides[String(i)] = pose;
     }
   }
   for (const b of live) {
     if (b.baseIndex >= 0) continue;
     if (!b.active) continue;
-    doc.added.push({ x: b.x, z: b.z, w: b.w, d: b.d, angle: b.angle, h: b.h });
+    const pose: BuildingPose = { x: b.x, z: b.z, w: b.w, d: b.d, angle: b.angle, h: b.h };
+    if (b.kind === "canopy") pose.kind = "canopy";
+    doc.added.push(pose);
   }
   return doc;
 }

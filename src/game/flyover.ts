@@ -2535,7 +2535,16 @@ export async function createFlyover(
     getSelectedBuilding() {
       const b = buildings.getSelected();
       if (!b) return null;
-      return { slot: b.slot, x: b.x, z: b.z, w: b.w, d: b.d, angle: b.angle, h: b.h };
+      return {
+        slot: b.slot,
+        x: b.x,
+        z: b.z,
+        w: b.w,
+        d: b.d,
+        angle: b.angle,
+        h: b.h,
+        ...(b.kind === "canopy" ? { kind: "canopy" as const } : {}),
+      };
     },
     getSelectedTree() {
       const t = trees.getSelected();
