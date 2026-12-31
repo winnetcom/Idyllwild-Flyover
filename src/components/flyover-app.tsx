@@ -125,6 +125,33 @@ export function FlyoverApp() {
     return () => document.removeEventListener("pointerlockchange", sync);
   }, []);
 
+  // Keep --app-h in sync with the visual viewport so Safari toolbar show/hide
+  // and keyboard focus never shift fixed HUD / touch controls.
+  useEffect(() => {
+    const root = document.documentElement;
+    const pin = () => {
+      const h = window.visualViewport?.height ?? window.innerHeight;
+      root.style.setProperty("--app-h", `${Math.round(h)}px`);
+      if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+    };
+    pin();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", pin);
+    vv?.addEventListener("scroll", pin);
+    window.addEventListener("resize", pin);
+    window.addEventListener("orientationchange", pin);
+    return () => {
+      vv?.removeEventListener("resize", pin);
+      vv?.removeEventListener("scroll", pin);
+      window.removeEventListener("resize", pin);
+      window.removeEventListener("orientationchange", pin);
+    };
+  }, []);
+
+  function resetPageScroll() {
+    window.scrollTo(0, 0);
+  }
+
   function stop() {
     apiRef.current?.halt();
     placeKnob(0, 0);
@@ -283,6 +310,8 @@ export function FlyoverApp() {
               maxLength={40}
               aria-label="Place name"
               onChange={(e) => setPlaceName(e.target.value)}
+              onFocus={resetPageScroll}
+              onBlur={resetPageScroll}
             />
             <button type="submit">Save</button>
           </form>
@@ -572,7 +601,14 @@ export function FlyoverApp() {
                       : "Tap a building to select · drag to move"}
           </p>
           {exportText ? (
-            <textarea className="dev-export" readOnly value={exportText} aria-label="Exported scene edits" />
+            <textarea
+              className="dev-export"
+              readOnly
+              value={exportText}
+              aria-label="Exported scene edits"
+              onFocus={resetPageScroll}
+              onBlur={resetPageScroll}
+            />
           ) : null}
           <button type="button" className="dev-exit" onClick={() => apiRef.current?.exitDevMode()}>
             Exit Dev
