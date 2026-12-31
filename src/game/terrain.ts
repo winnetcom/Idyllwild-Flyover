@@ -14,6 +14,7 @@ export type Waypoint = {
   lookY: number;
   lookZ: number;
   hover: number;
+  zoom?: number;
 };
 
 export type RiverPoint = { x: number; y: number; z: number };
@@ -60,6 +61,7 @@ type Meta = {
     lookX: number;
     lookZ: number;
     lookY: number;
+    zoom?: number;
   }[];
   river: RiverPoint[];
   falls: FallSpan[];
@@ -76,7 +78,7 @@ export type PavingData = {
   service: PathPoint[][];
 };
 
-export const WORLD = { xMin: -4000, xMax: 4000, zMin: -4443, zMax: 4443 };
+export const WORLD = { xMin: -9113, xMax: 4000, zMin: -4443, zMax: 4443 };
 
 export let WAYPOINTS: Waypoint[] = [];
 export let RIVER: RiverPoint[] = [];
@@ -144,6 +146,7 @@ export async function loadTerrain(): Promise<void> {
     lookY: w.lookY,
     lookZ: w.lookZ,
     hover: w.hover,
+    ...(typeof w.zoom === "number" && w.zoom > 0 ? { zoom: w.zoom } : {}),
   }));
   RIVER = meta.river;
   FALLS = meta.falls;
